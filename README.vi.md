@@ -1,6 +1,6 @@
 # Portal Launcher
 
-[English](README.md) · **Tiếng Việt**
+[简体中文](README.md) · [English](README.en.md) · **Tiếng Việt**
 
 Màn hình chính gọn nhẹ cho PlayStation Portal chạy Android. Làm riêng cho nút bấm và màn hình rộng của Portal, hoàn toàn miễn phí.
 

@@ -1,5 +1,8 @@
 package com.kyozx.portalhome;
 
+// Modified by 秀一同学 on 2027-01-01 for the Simplified Chinese fork of Portal Launcher.
+// Fork: https://github.com/xaesay/Portal-Launcher-zh-cn (GPL-3.0, see LICENSE).
+
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.*;
@@ -25,7 +28,7 @@ public class Home extends Activity {
   static boolean vi() { return Locale.getDefault().getLanguage().equals("vi"); }
   /** Sony's own firmware has no Settings app: say so rather than do nothing. */
   static void missing(Context c) { Toast.makeText(c, say("Máy này không có mục cài đặt đó", "This system has no such settings screen"), Toast.LENGTH_SHORT).show(); }
-  static String say(String vi, String en) { return vi() ? vi : en; }
+  static String say(String vi, String en) { return Zh.say(vi, en); }
 
   private final List<App> apps = new ArrayList<>();
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -160,6 +163,7 @@ public class Home extends Activity {
     return version;
   }
   static final String PAGE = "https://github.com/kyozxx/Portal-Launcher";
+  static final String FORK = "https://github.com/xaesay/Portal-Launcher-zh-cn"; // this Simplified Chinese fork
   private void keepAvatar(Bitmap b) throws java.io.IOException {
     try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "avatar.png"))) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
   }
@@ -522,7 +526,8 @@ public class Home extends Activity {
     private String faceName(int i) {
       if (i == faces.length) return say("Trong máy", "On device");
       if (choosing != WALL) return say("Ảnh ", "Picture ") + (i + 1);
-      return (vi() ? new String[] {"Theo app", "Núi đêm", "Hoàng hôn", "Cực quang", "Tinh vân", "Tối giản"}
+      return (Zh.isZh() ? new String[] {"应用配色", "夜山", "日落", "极光", "星云", "纯深色"}
+          : vi() ? new String[] {"Theo app", "Núi đêm", "Hoàng hôn", "Cực quang", "Tinh vân", "Tối giản"}
           : new String[] {"App colour", "Night mountains", "Sunset", "Northern lights", "Nebula", "Plain dark"})[i];
     }
     private void drawFaces(Canvas c) {
@@ -546,31 +551,42 @@ public class Home extends Activity {
     }
 
     private void drawAbout(Canvas c) {
+      boolean zh = Zh.isZh();
       p.setColor(0x99000000); c.drawRect(0, 0, 1920, tall, p);
-      r.set(460, tall / 2 - 370, 1460, tall / 2 + 370); p.setColor(0xF21F2230); c.drawRoundRect(r, 32, 32, p);
-      float y = tall / 2 - 280;
+      float top = tall / 2 - (zh ? 400 : 370), bottom = tall / 2 + (zh ? 410 : 370);
+      r.set(460, top, 1460, bottom); p.setColor(0xF21F2230); c.drawRoundRect(r, 32, 32, p);
+      float y = top + 90;
       text(c, "Portal Launcher", 530, y, 52, light, 0xFFFFFFFF, Paint.Align.LEFT);
       text(c, say("Phiên bản ", "Version ") + version(), 1390, y, 27, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.RIGHT);
-      String[] l = vi() ? new String[] {"Màn hình chính nhẹ cho Portal chạy Android, miễn phí, mã nguồn mở.", "Người làm: Kyozx", "Dành cho máy đã cài Q-HEN của Andy Nguyen (TheOfficialFloW).",
+      String[] l = zh ? new String[] {"专为运行 Android 的 Portal 打造的轻量主屏幕，免费开源。", "作者：Kyozx  中文化：秀一同学", "适用于已刷入 Andy Nguyen (TheOfficialFloW) Q-HEN 的设备。",
+              "无广告、不收集数据，仅联网检查更新。", "个人项目，与 Sony 无关。"}
+          : vi() ? new String[] {"Màn hình chính nhẹ cho Portal chạy Android, miễn phí, mã nguồn mở.", "Người làm: Kyozx", "Dành cho máy đã cài Q-HEN của Andy Nguyen (TheOfficialFloW).",
               "Không quảng cáo, không lấy dữ liệu, chỉ lên mạng xem bản mới.", "Dự án cá nhân, không liên quan tới Sony."}
           : new String[] {"A light home screen for a Portal that runs Android. Free and open source.", "Made by Kyozx", "For devices with Q-HEN by Andy Nguyen (TheOfficialFloW).",
               "No ads, nothing collected, online only to check for updates.", "A personal project, not affiliated with Sony."};
       p.setTypeface(Typeface.DEFAULT); p.setTextSize(28);
       float wide = 860; for (String one : l) wide = Math.max(wide, p.measureText(one)); // all smaller together when one is too long for the box
-      for (int i = 0; i < l.length; i++) text(c, l[i], 530, y + 76 + i * 54, 28 * 860 / wide, Typeface.DEFAULT, i == 1 ? 0xFFFFFFFF : 0xCCFFFFFF, Paint.Align.LEFT);
-      for (int i = 0; i < 3; i++) {
+      int step = zh ? 46 : 54, rows = zh ? 62 : 76;
+      for (int i = 0; i < l.length; i++) text(c, l[i], 530, y + rows + i * step, 28 * 860 / wide, Typeface.DEFAULT, i == 1 ? 0xFFFFFFFF : 0xCCFFFFFF, Paint.Align.LEFT);
+      for (int i = 0; i < aboutButtons(); i++) {
         aboutBox(i); p.setColor(0x24FFFFFF); c.drawRoundRect(r, 18, 18, p);
         if (i == aboutSel) ring(c, 18);
         aboutBox(i);
         text(c, aboutText(i), 960, r.centerY() + 10, 29, medium, 0xFFFFFFFF, Paint.Align.CENTER);
       }
     }
-    private void aboutBox(int i) { float t = tall / 2 + 60 + i * 98; r.set(530, t, 1390, t + 80); }
-    private String aboutText(int i) { return i == 0 ? updater.label : i == 2 ? PAGE.substring(8) : say("Tự kiểm tra mỗi ngày: ", "Check once a day: ") + (updater.daily() ? say("Bật", "On") : say("Tắt", "Off")); }
-    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(); changed(); }
-    private void openPage() {
-      try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(PAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-      catch (ActivityNotFoundException e) { Toast.makeText(Home.this, PAGE, Toast.LENGTH_LONG).show(); }
+    private int aboutButtons() { return Zh.isZh() ? 4 : 3; } // the Chinese page adds the fork's repository under the author's
+    private void aboutBox(int i) { float t = (Zh.isZh() ? tall / 2 + 4 : tall / 2 + 66) + i * 98; r.set(530, t, 1390, t + 80); }
+    private String aboutUrl(int i) { return i == 3 ? FORK : PAGE; }
+    private String aboutText(int i) {
+      if (i == 0) return updater.label;
+      if (i == 1) return say("Tự kiểm tra mỗi ngày: ", "Check once a day: ") + (updater.daily() ? say("Bật", "On") : say("Tắt", "Off"));
+      return aboutUrl(i).substring(8);
+    }
+    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(aboutUrl(i)); changed(); }
+    private void openPage(String page) {
+      try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+      catch (ActivityNotFoundException e) { Toast.makeText(Home.this, page, Toast.LENGTH_LONG).show(); }
     }
 
     /** Home pressed: on the home screen already it opens the quick panel, as the console's button does. */
@@ -675,7 +691,7 @@ public class Home extends Activity {
 
     private void tap(float x, float y) {
       if (screen == LOCK) { unlock(); return; }
-      if (about) { for (int i = 0; i < 3; i++) { aboutBox(i); if (r.contains(x, y)) { aboutPress(i); return; } } back(); return; }
+      if (about) { for (int i = 0; i < aboutButtons(); i++) { aboutBox(i); if (r.contains(x, y)) { aboutPress(i); return; } } back(); return; }
       if (faces != null) {
         for (int i = 0; i <= faces.length; i++) { faceBox(i); if (r.contains(x, y)) { feel.play(Feel.PRESS); face(i); return; } }
         chooserBox();
@@ -758,7 +774,7 @@ public class Home extends Activity {
         invalidate();
         return;
       }
-      if (about) { int n = dy != 0 ? Math.max(0, Math.min(2, aboutSel + dy)) : aboutSel; if (n != aboutSel) { aboutSel = n; feel.play(Feel.MOVE); changed(); } return; }
+      if (about) { int n = dy != 0 ? Math.max(0, Math.min(aboutButtons() - 1, aboutSel + dy)) : aboutSel; if (n != aboutSel) { aboutSel = n; feel.play(Feel.MOVE); changed(); } return; }
       if (faces != null) { int to = faceSel + dx + dy * 4, last = faces.length; if (dy > 0 && to > last && faceSel / 4 < last / 4) to = last; if (to >= 0 && to <= last) faceSel = to; }
       else if (panel) { do panelSel = (int) clamp(panelSel + dy, Quick.ROWS); while (!quick.has(panelSel)); } // the first and the last are always there
       else if (menu != null) menuSel = (int) clamp(menuSel + dy, 6);
@@ -851,7 +867,7 @@ public class Home extends Activity {
       p.setAlpha(Math.round(255 * in));
       c.drawText(t, 960, 345 + 26 * (1 - in), p);
       p.setShader(null); p.setLetterSpacing(0.16f); p.setTypeface(medium); p.setTextSize(27);
-      String day = new java.text.SimpleDateFormat(say("EEEE  ·  d 'tháng' M", "EEEE  ·  d MMMM"), vi() ? new Locale("vi") : Locale.ENGLISH).format(new Date()).toUpperCase(Locale.ROOT);
+      String day = new java.text.SimpleDateFormat(say("EEEE  ·  d 'tháng' M", "EEEE  ·  d MMMM"), Zh.isZh() ? Locale.CHINA : vi() ? new Locale("vi") : Locale.ENGLISH).format(new Date()).toUpperCase(Locale.ROOT);
       float half = p.measureText(day) / 2, y = 430 + 26 * (1 - late);
       p.setColor(0xFFF1E4D0); p.setAlpha(Math.round(225 * late));
       c.drawText(day, 960, y, p);

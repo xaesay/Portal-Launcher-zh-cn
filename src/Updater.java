@@ -1,17 +1,21 @@
 package com.kyozx.portalhome;
 
+// Modified by 秀一同学 on 2027-01-01 for the Simplified Chinese fork of Portal Launcher.
+// Fork: https://github.com/xaesay/Portal-Launcher-zh-cn (GPL-3.0, see LICENSE).
+
 import android.app.PendingIntent;
 import android.content.*;
 import android.content.pm.PackageInstaller;
 import java.io.*;
 import java.net.*;
-import org.json.*;
 
 /** The launcher's own update, from its GitHub releases. It goes online when the player presses the button, and once a day
  *  while the home screen is open, which the player can turn off; that only asks, nothing is downloaded by itself.
  *  Android asks before it installs and refuses a package that is not signed with the same key. */
 final class Updater {
-  private static final String LATEST = "https://api.github.com/repos/kyozxx/Portal-Launcher/releases/latest", DONE = "com.kyozx.portalhome.INSTALLED";
+  // The public release page redirects to /releases/tag/<tag>. Unlike api.github.com it has no 60-requests-an-hour
+  // anonymous limit, which a shared proxy address can exhaust (the API then answers 403 and updates fail).
+  private static final String LATEST = "https://github.com/xaesay/Portal-Launcher-zh-cn/releases/latest", DONE = "com.kyozx.portalhome.INSTALLED";
   private final Home home;
   private String url, found;
   private boolean busy;
@@ -27,7 +31,7 @@ final class Updater {
 
   private static final long DAY = 24 * 3600_000L;
   private SharedPreferences kept() { return home.getSharedPreferences("updates", 0); }
-  boolean daily() { return kept().getBoolean("daily", true); }
+  boolean daily() { return kept().getBoolean("daily", false); } // this build is signed with its own key, so it does not look for the author's packages by itself
   void daily(boolean on) { kept().edit().putBoolean("daily", on).apply(); }
   /** The newer version last heard of, or null. */
   String waiting() { String s = kept().getString("newest", null); return s != null && newer(s, home.version()) ? s : null; }
@@ -64,15 +68,16 @@ final class Updater {
 
   /** The newest release: its version and its package, kept if it is newer than this one. */
   private String[] ask() throws Exception {
-    String tag, apk = null;
-    try (InputStream in = open(LATEST).getInputStream()) {
-      ByteArrayOutputStream o = new ByteArrayOutputStream(); copy(in, o, 0);
-      JSONObject j = new JSONObject(o.toString("UTF-8"));
-      tag = j.getString("tag_name").replaceFirst("^v", "");
-      JSONArray a = j.getJSONArray("assets");
-      for (int i = 0; i < a.length(); i++) if (a.getJSONObject(i).getString("name").equals("Portal-Launcher.apk")) apk = a.getJSONObject(i).getString("browser_download_url");
-    }
-    if (apk == null || !newer(tag, home.version())) return null;
+    HttpURLConnection c = open(LATEST); // follows the redirect to .../releases/tag/<tag>
+    String page = c.getURL().toString();
+    c.disconnect();
+    int i = page.indexOf("/releases/tag/");
+    if (i < 0) throw new IOException("No release in " + page);
+    String tag = page.substring(i + 14);
+    int q = tag.indexOf('?'); if (q >= 0) tag = tag.substring(0, q);
+    tag = URLDecoder.decode(tag, "UTF-8").replaceFirst("^v", "");
+    String apk = "https://github.com/xaesay/Portal-Launcher-zh-cn/releases/download/v" + tag + "/Portal-Launcher-" + tag + ".apk";
+    if (!newer(tag, home.version())) return null;
     kept().edit().putString("newest", tag).putString("url", apk).apply();
     return new String[] {tag, apk};
   }
@@ -86,10 +91,15 @@ final class Updater {
   static boolean newer(String a, String b) {
     String[] x = a.split("\\."), y = b.split("\\.");
     for (int i = 0; i < Math.max(x.length, y.length); i++) {
-      int d = (i < x.length ? Integer.parseInt(x[i]) : 0) - (i < y.length ? Integer.parseInt(y[i]) : 0);
+      int d = (i < x.length ? num(x[i]) : 0) - (i < y.length ? num(y[i]) : 0); // reads 1.4-zh as 1.4
       if (d != 0) return d > 0;
     }
     return false;
+  }
+  private static int num(String s) {
+    int n = 0, i = 0;
+    while (i < s.length() && Character.isDigit(s.charAt(i))) { n = n * 10 + (s.charAt(i) - '0'); i++; }
+    return n;
   }
 
   private void copy(InputStream in, OutputStream out, int all) throws IOException {

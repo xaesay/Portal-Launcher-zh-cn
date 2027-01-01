@@ -1,5 +1,8 @@
 package com.kyozx.portalhome;
 
+// Modified by 秀一同学 on 2027-01-01 for the Simplified Chinese fork of Portal Launcher.
+// Fork: https://github.com/xaesay/Portal-Launcher-zh-cn (GPL-3.0, see LICENSE).
+
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.*;
@@ -14,6 +17,7 @@ import java.util.*;
 /** The console's keyboard for the Portal: every key by the controller, by its own button where it has one, or by touch. */
 public final class Keys extends InputMethodService {
   private static final int ABC = 0, SIGNS = 1, ACCENTS = 2, FACES = 3;
+  private static final int EN = 0, ZH = 1, VI = 2; // letters typed as they are, as Chinese pinyin, or the Vietnamese Telex way
   private static final String[][] PAGES = {
       {"1234567890@", "qwertyuiop#", "asdfghjkl'/", "zxcvbnm,.?!"},
       {"1234567890@", "!?#$%&*()-_", "+=/\\|<>[]{}", "~`^\"':;,.€£"},
@@ -31,12 +35,16 @@ public final class Keys extends InputMethodService {
 
   private final Handler hand = new Handler(Looper.getMainLooper());
   private final Set<Integer> eaten = new HashSet<>();
-  private final StringBuilder raw = new StringBuilder(); // the letters of the word being typed the Telex way
+  private final StringBuilder raw = new StringBuilder(); // the letters of the word being typed (Telex) or of the pinyin being chosen
+  private List<String> cands = Collections.emptyList(); // pinyin candidates for raw, the chosen one at candAt
+  private int candUse, candAt, candStart; // letters of raw a candidate takes; chosen one; first one in the row
+  private List<RectF> candBoxes = new ArrayList<>(); // where each shown candidate sits, for the finger
   private List<List<Key>> rows = new ArrayList<>();
   private Board board; private Feel feel; private SharedPreferences kept;
   private int page, shift, row = 2, col = 5, menuAt; // shift: 0 off, 1 the next letter, 2 all
   private float anchor = -1, px = W / 2, py = H / 2;
-  private boolean telex, many, plain, menu, both, tilt;
+  private int mode = EN;
+  private boolean many, plain, menu, both, tilt;
   private int selStart, selEnd, action;
   private int hatX, hatY; private Runnable again;
   private SensorManager tiltSensors; private long tiltTime;
@@ -45,14 +53,50 @@ public final class Keys extends InputMethodService {
     super.onCreate();
     kept = getSharedPreferences("keys", 0);
     flip = kept.getInt("flip", 0); size = Math.min(kept.getInt("size", 0), SIZES.length - 1);
+    String saved = kept.getString("ime", null);
+    if (saved != null) mode = saved.equals("zh") ? ZH : saved.equals("vi") ? VI : EN;
+    else if (kept.contains("telex")) mode = kept.getBoolean("telex", false) ? VI : EN; // the older preference
+    else { String lang = Locale.getDefault().getLanguage(); mode = "vi".equals(lang) ? VI : "zh".equals(lang) ? ZH : EN; }
+    if (mode == ZH) Pinyin.preload(this);
     feel = new Feel(this);
   }
   @Override public void onDestroy() { still(); feel.close(); super.onDestroy(); }
+  /** The languages the keyboard offers in Android's own list (res/xml/keys.xml subtypes). */
+  private static int langMode(String lang) {
+    if (lang == null) return -1;
+    lang = lang.toLowerCase(Locale.ROOT);
+    return lang.startsWith("zh") ? ZH : lang.startsWith("vi") ? VI : lang.startsWith("en") ? EN : -1;
+  }
+  private static String subLang(InputMethodSubtype s) {
+    String tag = s.getLanguageTag();
+    return tag != null && !tag.isEmpty() ? tag : s.getLocale();
+  }
+  /** A language picked in Android's keyboard list is the player's choice too: take it as the typing mode. */
+  private void useSubtype(InputMethodSubtype s) {
+    if (s == null) return;
+    int m = langMode(subLang(s));
+    if (m < 0 || m == mode) return;
+    end(); mode = m; remember(); if (mode == ZH && !plain) Pinyin.preload(this);
+    if (board != null) board.invalidate();
+  }
+  @Override public void onCurrentInputMethodSubtypeChanged(InputMethodSubtype subtype) { super.onCurrentInputMethodSubtypeChanged(subtype); useSubtype(subtype); }
+  private void remember() { kept.edit().putString("ime", mode == ZH ? "zh" : mode == VI ? "vi" : "en").apply(); }
+  /** Tell Android which of the IME's languages is in use, so its keyboard list ticks the right one. */
+  private void tellSubtype() {
+    try {
+      for (InputMethodInfo i : ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).getInputMethodList()) {
+        if (!i.getPackageName().equals(getPackageName()) || !i.getServiceName().equals(Keys.class.getName())) continue;
+        for (int n = 0; n < i.getSubtypeCount(); n++) if (langMode(subLang(i.getSubtypeAt(n))) == mode) { switchInputMethod(i.getId(), i.getSubtypeAt(n)); return; }
+      }
+    } catch (Throwable ignored) {}
+  }
   @Override public boolean onEvaluateFullscreenMode() { return false; }
   @Override public boolean onEvaluateInputViewShown() { super.onEvaluateInputViewShown(); return true; } // a controller is no keyboard to type on
   @Override public View onCreateInputView() { return board = new Board(this); }
 
   @Override public void onStartInputView(EditorInfo e, boolean restarting) {
+    InputMethodSubtype sub = ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).getCurrentInputMethodSubtype();
+    if (sub == null) tellSubtype(); else useSubtype(sub); // first run: publish the language the keyboard already uses
     int kind = e.inputType & InputType.TYPE_MASK_CLASS, var = e.inputType & InputType.TYPE_MASK_VARIATION;
     boolean text = kind == InputType.TYPE_CLASS_TEXT;
     boolean secret = text && (var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
@@ -61,16 +105,16 @@ public final class Keys extends InputMethodService {
     many = text && (e.inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0;
     action = e.imeOptions & EditorInfo.IME_MASK_ACTION; // the Enter key is its own here, so R2 is always what the box is for
     selStart = e.initialSelStart; selEnd = e.initialSelEnd;
-    telex = kept.getBoolean("telex", "vi".equals(Locale.getDefault().getLanguage())); // asked each time: the language may have changed
-    raw.setLength(0); menu = false; if (!restarting || shift == 1) shift = 0;
+    clearCands(); raw.setLength(0); menu = false; if (!restarting || shift == 1) shift = 0;
+    if (mode == ZH && !plain) Pinyin.preload(this);
     if (!restarting) { eaten.clear(); both = false; page = ABC; row = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE ? 0 : 2; col = 5; anchor = -1; }
     lay(); sentence();
   }
-  @Override public void onFinishInputView(boolean done) { super.onFinishInputView(done); raw.setLength(0); repeat(null); hatX = hatY = 0; still(); }
+  @Override public void onFinishInputView(boolean done) { super.onFinishInputView(done); raw.setLength(0); clearCands(); repeat(null); hatX = hatY = 0; still(); }
   @Override public void onUpdateSelection(int os, int oe, int s, int e, int cs, int ce) {
     super.onUpdateSelection(os, oe, s, e, cs, ce);
     selStart = s; selEnd = e;
-    if (raw.length() > 0 && (cs < 0 ? raw.length() > 1 : s != ce || e != ce)) { InputConnection ic = getCurrentInputConnection(); raw.setLength(0); if (ic != null) ic.finishComposingText(); } // the cursor went elsewhere; at the first letter it is only late news of the space before
+    if (raw.length() > 0 && (cs < 0 ? raw.length() > 1 : s != ce || e != ce)) { InputConnection ic = getCurrentInputConnection(); raw.setLength(0); clearCands(); if (ic != null) ic.finishComposingText(); } // the cursor went elsewhere; at the first letter it is only late news of the space before
     if (shift < 2 && raw.length() == 0) sentence();
   }
   /** With gestures Android draws a row of its own under a keyboard (close, switch); Circle and the menu do both, so it goes.
@@ -154,8 +198,8 @@ public final class Keys extends InputMethodService {
       case "signs": feel.play(Feel.TAB); page = SIGNS; lay(); break;
       case "accents": feel.play(Feel.TAB); page = ACCENTS; lay(); break;
       case "shift": feel.play(Feel.TAB); shift = (shift + 1) % 3; board.invalidate(); break;
-      case "space": feel.play(Feel.PRESS); put(" "); break;
-      case "enter": feel.play(Feel.PRESS); put("\n"); break;
+      case "space": feel.play(Feel.PRESS); if (zhTyping() && raw.length() > 0) { if (cands.isEmpty()) { end(); put(" "); } else commitCand(candAt); } else put(" "); break;
+      case "enter": feel.play(Feel.PRESS); if (zhTyping() && raw.length() > 0) { if (cands.isEmpty()) { end(); put("\n"); } else commitCand(candAt); } else put("\n"); break;
       case "erase": feel.play(Feel.BACK); erase(); break;
       case "left": step(-1); break;
       case "right": step(1); break;
@@ -168,20 +212,70 @@ public final class Keys extends InputMethodService {
     }
   }
 
+  private boolean zhTyping() { return mode == ZH && !plain && page != FACES; }
+  private void clearCands() { cands = Collections.emptyList(); candUse = 0; candAt = 0; candStart = 0; candBoxes = new ArrayList<>(); }
+  /** Looks up the candidates for the pinyin typed so far; the first is chosen. */
+  private void seek() {
+    if (raw.length() == 0) { clearCands(); return; }
+    Pinyin.load(this);
+    Pinyin.Match m = Pinyin.match(raw.toString());
+    if (m == null) { clearCands(); candUse = raw.length(); }
+    else { cands = Arrays.asList(m.cands); candUse = m.consume; candAt = 0; candStart = 0; }
+  }
+  /** Puts the chosen candidate in the text; pinyin left after the letters it took stays to be chosen next. */
+  private void commitCand(int i) {
+    InputConnection ic = getCurrentInputConnection(); if (ic == null) return;
+    if (i < 0 || i >= cands.size()) { end(); return; }
+    String pick = cands.get(i), rest = raw.substring(Math.min(candUse, raw.length()));
+    ic.commitText(pick, 1);
+    raw.setLength(0);
+    if (rest.isEmpty()) clearCands();
+    else { raw.append(rest); ic.setComposingText(rest, 1); seek(); }
+    if (board != null) board.invalidate();
+  }
+  private void moveCand(int by) {
+    if (cands.isEmpty()) return;
+    int to = Math.max(0, Math.min(cands.size() - 1, candAt + by));
+    feel.play(to == candAt ? Feel.END : Feel.MOVE);
+    candAt = to;
+    if (board != null) board.invalidate();
+  }
+
   private void type(String s) {
     InputConnection ic = getCurrentInputConnection(); if (ic == null) return;
+    if (zhTyping()) {
+      char c = s.length() == 1 ? Character.toLowerCase(s.charAt(0)) : 0;
+      if (raw.length() > 0 && c >= '1' && c <= '9') { // the numbers pick from the row: 1 is the first shown
+        int i = candStart + (c - '1');
+        if (i < cands.size()) { feel.play(Feel.PRESS); commitCand(i); }
+        return;
+      }
+      if (c >= 'a' && c <= 'z') {
+        if (shift != 0) { shift = 0; }
+        raw.append(c); seek(); ic.setComposingText(raw.toString(), 1); board.invalidate(); return;
+      }
+      if (raw.length() > 0) commitCand(candAt); // a sign or a symbol: the chosen word goes in first
+      if (c == 0) { if (shift > 0) s = show(new Key(0, 0, 0, 0, "=" + s, "")); if (shift == 1) shift = 0; }
+      put(s); board.invalidate(); return;
+    }
     if (shift > 0) s = show(new Key(0, 0, 0, 0, "=" + s, ""));
     if (shift == 1) shift = 0;
-    if (telex && !plain && page != FACES && s.length() == 1 && Character.isLetter(s.charAt(0))) { raw.append(s); ic.setComposingText(Telex.word(raw.toString()), 1); }
+    if (mode == VI && !plain && page != FACES && s.length() == 1 && Character.isLetter(s.charAt(0))) { raw.append(s); ic.setComposingText(Telex.word(raw.toString()), 1); }
     else put(s);
     board.invalidate();
   }
   private void put(String s) { InputConnection ic = getCurrentInputConnection(); if (ic == null) return; end(); ic.commitText(s, 1); }
-  private void end() { InputConnection ic = getCurrentInputConnection(); if (raw.length() == 0) return; raw.setLength(0); if (ic != null) ic.finishComposingText(); }
+  private void end() { InputConnection ic = getCurrentInputConnection(); if (raw.length() == 0) return; raw.setLength(0); clearCands(); if (ic != null) ic.finishComposingText(); }
 
   private void erase() {
     InputConnection ic = getCurrentInputConnection(); if (ic == null) return;
     if (raw.length() > 0) {
+      if (mode == ZH) {
+        raw.setLength(raw.length() - 1);
+        if (raw.length() == 0) { ic.setComposingText("", 1); ic.finishComposingText(); clearCands(); }
+        else { ic.setComposingText(raw.toString(), 1); seek(); }
+        board.invalidate(); return;
+      }
       // One letter less of what is seen. ponytail: a mark typed after the last letter goes with it, take marks apart if players mind.
       int want = Telex.word(raw.toString()).length() - 1;
       do raw.setLength(raw.length() - 1); while (raw.length() > 0 && Telex.word(raw.toString()).length() > want);
@@ -215,6 +309,7 @@ public final class Keys extends InputMethodService {
     int to = way < 0 ? 0 : selEnd + (all == null ? 0 : all.length()); ic.setSelection(to, to); selStart = selEnd = to; feel.play(Feel.MOVE);
   }
   private void done() {
+    if (zhTyping() && raw.length() > 0) { if (!cands.isEmpty()) { commitCand(candAt); return; } end(); } // first the chosen word, then the action again
     InputConnection ic = getCurrentInputConnection(); end();
     if (ic != null && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) ic.performEditorAction(action);
     else if (ic != null && !many) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
@@ -241,8 +336,9 @@ public final class Keys extends InputMethodService {
     return null;
   }
 
+  private String modeName() { return mode == ZH ? "中文拼音" : mode == VI ? "Tiếng Việt (Telex)" : "English"; }
   private String[] lines() {
-    return new String[] {say("Ngôn ngữ gõ: ", "Typing: ") + (telex ? "Tiếng Việt (Telex)" : "English"),
+    return new String[] {say("Ngôn ngữ gõ: ", "Typing: ") + modeName(),
         say("Cỡ bàn phím: ", "Size: ") + (size == 0 ? say("thường", "normal") : size == 1 ? say("to", "large") : say("rất to", "largest")), say("Tiếng phím: ", "Key sounds: ") + on(feel.sound), say("Rung nhẹ: ", "Vibration: ") + on(feel.touch),
         say("Chiều nghiêng: ", "Tilt: ") + (flip == 0 ? say("thường", "normal") : flip == 1 ? say("đảo ngang", "left/right swapped") : flip == 2 ? say("đảo dọc", "up/down swapped") : say("đảo cả hai", "both swapped")),
         say("Dùng bàn phím khác", "Use another keyboard"), say("Đóng bàn phím", "Close the keyboard")};
@@ -250,18 +346,18 @@ public final class Keys extends InputMethodService {
   private void choose() {
     feel.play(Feel.PRESS);
     switch (menuAt) {
-      case 0: end(); telex = !telex; kept.edit().putBoolean("telex", telex).apply(); break;
+      case 0: end(); mode = (mode + 1) % 3; remember(); tellSubtype(); if (mode == ZH && !plain) Pinyin.preload(this); break; // English, then pinyin, then Telex
       case 1: size = (size + 1) % SIZES.length; kept.edit().putInt("size", size).apply(); board.requestLayout(); break;
       case 2: feel.set(!feel.sound, feel.touch); break;
       case 3: feel.set(feel.sound, !feel.touch); break;
       case 4: flip = (flip + 1) % 4; kept.edit().putInt("flip", flip).apply(); break;
-      case 5: menu = false; ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker(); break;
+      case 5: menu = false; hand.postDelayed(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker(), 250); board.invalidate(); break; // after the touch is handed back: opening it inside the touch made Android drop focus mid-gesture and report "system not responding"
       default: menu = false; requestHideSelf(0);
     }
     board.invalidate();
   }
   private static String on(boolean b) { return b ? say("bật", "on") : say("tắt", "off"); }
-  private static String say(String vi, String en) { return "vi".equals(Locale.getDefault().getLanguage()) ? vi : en; }
+  private static String say(String vi, String en) { return Zh.say(vi, en); }
 
   // ---- the controller
 
@@ -279,8 +375,8 @@ public final class Keys extends InputMethodService {
       case KeyEvent.KEYCODE_BUTTON_B: if (menu) { menu = false; feel.play(Feel.BACK); board.invalidate(); } else { feel.play(Feel.BACK); end(); requestHideSelf(0); } break;
       case KeyEvent.KEYCODE_BUTTON_X: if (!menu) press("erase"); break;
       case KeyEvent.KEYCODE_BUTTON_Y: if (!menu) press("space"); break;
-      case KeyEvent.KEYCODE_BUTTON_L1: if (!menu) press("left"); break;
-      case KeyEvent.KEYCODE_BUTTON_R1: if (!menu) press("right"); break;
+      case KeyEvent.KEYCODE_BUTTON_L1: if (!menu) { if (zhTyping() && raw.length() > 0 && !cands.isEmpty()) moveCand(-1); else press("left"); } break;
+      case KeyEvent.KEYCODE_BUTTON_R1: if (!menu) { if (zhTyping() && raw.length() > 0 && !cands.isEmpty()) moveCand(1); else press("right"); } break;
       case KeyEvent.KEYCODE_BUTTON_L2: if (first && !menu) press("shift"); break;
       case KeyEvent.KEYCODE_BUTTON_R2: if (first && !menu) press("done"); break;
       case KeyEvent.KEYCODE_BUTTON_START: if (first) press("menu"); break;
@@ -375,7 +471,8 @@ public final class Keys extends InputMethodService {
       fill(c, 0, 0, W, 61, 0xFF202127);
       fill(c, 0, 325, W, H, 0xFF26272D);
       fill(c, 233, 325, 579, 380, 0xFF33343B);
-      text(c, telex && !plain ? "Tiếng Việt" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
+      text(c, mode == ZH && !plain ? "拼音" : mode == VI && !plain ? "Tiếng Việt" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
+      if (mode == ZH && !plain) drawCands(c);
       p.setColor(0xFF14151A); p.setStrokeWidth(1.5f); c.drawLine(0, 380, W, 380, p);
       for (int y = 0; y < rows.size(); y++) for (int x = 0; x < rows.get(y).size(); x++) {
         Key k = rows.get(y).get(x); boolean on = y == row && x == col && !menu;
@@ -443,6 +540,37 @@ public final class Keys extends InputMethodService {
       }
       c.drawPath(path, p);
     }
+    /** The pinyin candidates in the top strip; the chosen one is lit, the others only wait for a touch. */
+    private void drawCands(Canvas c) {
+      List<RectF> boxes = new ArrayList<>();
+      if (cands.isEmpty()) { if (raw.length() > 0) { p.setTypeface(Typeface.DEFAULT); p.setTextSize(24); p.setColor(0x99FFFFFF); p.setTextAlign(Paint.Align.LEFT); c.drawText(raw.toString(), 18, 40, p); } candBoxes = boxes; return; }
+      p.setTypeface(Typeface.DEFAULT); p.setTextSize(26);
+      float limit = W - 78;
+      if (candAt < candStart) candStart = candAt;
+      for (int tries = 0; tries < 64; tries++) {
+        float x = 16; int shown = 0, i = candStart;
+        for (; i < cands.size(); i++) { float w = p.measureText(cands.get(i)) + 22; if (x + w > limit && shown > 0) break; x += w; shown++; }
+        if (candAt < candStart + shown || i >= cands.size()) break;
+        candStart++;
+      }
+      float x = 16;
+      for (int i = candStart; i < cands.size(); i++) {
+        String s = cands.get(i);
+        float w = p.measureText(s) + 22;
+        if (x + w > limit && i > candStart) break;
+        RectF box = new RectF(x, 8, x + w, 54);
+        if (i == candAt) {
+          p.setStyle(Paint.Style.FILL); p.setColor(0xFF4A4C58); c.drawRoundRect(box, 8, 8, p);
+          p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.6f); p.setColor(0xCCFFFFFF); c.drawRoundRect(box, 8, 8, p);
+          p.setStyle(Paint.Style.FILL);
+        }
+        p.setTypeface(Typeface.DEFAULT); p.setTextSize(26); p.setColor(i == candAt ? 0xFFFFFFFF : 0xCCFFFFFF); p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(s, box.centerX(), 41, p);
+        boxes.add(box);
+        x += w;
+      }
+      candBoxes = boxes;
+    }
     private void fill(Canvas c, float l, float t, float r, float b, int color) { p.setColor(color); c.drawRect(l, t, r, b, p); }
     private void text(Canvas c, String s, float x, float y, float size, Typeface f, int color, Paint.Align a) { p.setTypeface(f); p.setTextSize(size); p.setColor(color); p.setTextAlign(a); c.drawText(s, x, y, p); }
 
@@ -452,6 +580,9 @@ public final class Keys extends InputMethodService {
       if (a != MotionEvent.ACTION_DOWN && a != MotionEvent.ACTION_POINTER_DOWN) return true;
       Rect b = box(); int f = e.getActionIndex(); float x = (e.getX(f) - b.left) / scale(), y = (e.getY(f) - b.top) / scale();
       if (menu) { int n = lines().length; float t = 325 - n * 45 - 8; int i = (int) Math.floor((y - t) / 45); if (x >= 120 && x <= 640 && i >= 0 && i < n) { menuAt = i; choose(); } else { menu = false; invalidate(); } return true; }
+      if (mode == ZH && !plain && y < 61 && !candBoxes.isEmpty()) {
+        for (int i = 0; i < candBoxes.size(); i++) if (candBoxes.get(i).contains(x, y)) { candAt = candStart + i; feel.play(Feel.PRESS); commitCand(candAt); return true; }
+      }
       for (int i = 0; i < rows.size(); i++) for (int j = 0; j < rows.get(i).size(); j++) {
         Key k = rows.get(i).get(j); RectF r = k.r;
         if (x < r.left - 6 || x >= r.right + 6 || y < r.top || y >= r.bottom) continue;

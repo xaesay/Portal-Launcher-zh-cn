@@ -1,0 +1,2 @@
+<!-- Added by 秀一同学 on 2027-01-01: Simplified Chinese app name and labels (GPL-3.0). -->
+<resources><string name="app">Portal 启动器</string><string name="quiet">不自动打开应用</string><string name="keys">Portal 键盘</string></resources>

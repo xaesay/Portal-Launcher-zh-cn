@@ -1,2 +1,9 @@
-<resources><string name="app">Portal Launcher</string><string name="quiet">Do not open an app</string>  <string name="keys">Portal Keyboard</string>
+<!-- Modified by 秀一同学 on 2027-01-01: input method subtype labels for the Pinyin keyboard. -->
+<resources>
+  <string name="app">Portal Launcher</string>
+  <string name="quiet">Do not open an app</string>
+  <string name="keys">Portal Keyboard</string>
+  <string name="subtype_zh">中文（拼音）</string>
+  <string name="subtype_en">English</string>
+  <string name="subtype_vi">Tiếng Việt</string>
 </resources>

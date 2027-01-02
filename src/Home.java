@@ -1,6 +1,6 @@
 package com.kyozx.portalhome;
 
-// Modified by 秀一同学 on 2027-01-01 for the Simplified Chinese fork of Portal Launcher.
+// Modified by 秀一同学 on 2027-01-02: Simplified Chinese fork of Portal Launcher, merged with upstream 1.4.1.
 // Fork: https://github.com/xaesay/Portal-Launcher-zh-cn (GPL-3.0, see LICENSE).
 
 import android.app.Activity;
@@ -21,23 +21,24 @@ import java.util.*;
 /** The Portal's home screen, laid out as the console's: two tabs with a row of the chosen apps, last opened first, a library
  *  with every app, and a welcome screen when the Portal wakes on it. Nothing moves by itself, so it draws nothing while idle. */
 public class Home extends Activity {
-  static final class App { ComponentName cn; UserHandle user; String name; Bitmap tile, back; long used, pin; int place; }
-  static final int HIDDEN = -1, GAMES = 0, MEDIA = 1;
+  static final class App { ComponentName cn; UserHandle user; String name, label; Bitmap tile, back; boolean own; long used, pin; int place; }
+  static final int AWAY = -2 /* not GONE: a View has its own */, HIDDEN = -1, GAMES = 0, MEDIA = 1;
 
   /** Vietnamese on a Portal set to Vietnamese, English on any other. */
   static boolean vi() { return Locale.getDefault().getLanguage().equals("vi"); }
   /** Sony's own firmware has no Settings app: say so rather than do nothing. */
   static void missing(Context c) { Toast.makeText(c, say("Máy này không có mục cài đặt đó", "This system has no such settings screen"), Toast.LENGTH_SHORT).show(); }
-  static String say(String vi, String en) { return Zh.say(vi, en); }
+  static String say(String vi, String en) { return Words.say(vi, en); }
 
   private final List<App> apps = new ArrayList<>();
   private final Handler ui = new Handler(Looper.getMainLooper());
-  private SharedPreferences used, places, pins;
+  private SharedPreferences used, places, pins, names;
   private LauncherApps launcher;
   private Shelf shelf;
   private Feel feel;
   private Quick quick;
-  private Walls walls;
+  private Walls walls, locks;
+  private static Played played; // once for the process: the screen may be made anew while an app is open
   private boolean front;
   private int battery = -1, loads;
   private boolean charging, opened;
@@ -71,13 +72,19 @@ public class Home extends Activity {
 
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
+    if (b != null) iconFor = b.getString("iconFor");
+    new java.io.File(getFilesDir(), "badge.new").delete();
+    Words.load(this);
     used = getSharedPreferences("used", MODE_PRIVATE);
     places = getSharedPreferences("places", MODE_PRIVATE);
     pins = getSharedPreferences("pins", MODE_PRIVATE);
+    names = getSharedPreferences("names", MODE_PRIVATE);
     launcher = getSystemService(LauncherApps.class);
     feel = new Feel(this);
     quick = new Quick(this, feel);
-    walls = new Walls(this);
+    if (played == null) played = new Played(getApplicationContext());
+    walls = new Walls(this, "wall", Walls.AUTO); locks = new Walls(this, "lock", Walls.GOLD);
+    if (walls.pick() == Walls.LIVE) { getWindow().setFormat(PixelFormat.TRANSLUCENT); getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER); }
     shelf = new Shelf(this);
     setContentView(shelf);
     getWindow().setBackgroundDrawable(null); // the shelf covers it all
@@ -87,7 +94,7 @@ public class Home extends Activity {
     load();
   }
 
-  @Override protected void onDestroy() { launcher.unregisterCallback(changes); feel.close(); super.onDestroy(); }
+  @Override protected void onDestroy() { shelf.removeCallbacks(tell); ui.removeCallbacksAndMessages(null); if (dialog != null) dialog.dismiss(); launcher.unregisterCallback(changes); feel.close(); super.onDestroy(); }
 
   @Override protected void onStart() {
     super.onStart();
@@ -141,7 +148,7 @@ public class Home extends Activity {
 
   @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (!shelf.locked()) shelf.homeKey(front); else if (front) unlock(); }
   @Override protected void onResume() {
-    super.onResume(); ui.postDelayed(shown, 400); shelf.look(); shelf.invalidate(); shelf.removeCallbacks(tell); shelf.postDelayed(tell, 1500);
+    super.onResume(); played.stop(true); if (again != null) { shelf.menuAt(again, shelf.STOP); again = null; } ui.postDelayed(shown, 400); shelf.look(); shelf.invalidate(); shelf.removeCallbacks(tell); shelf.postDelayed(tell, 1500);
     // The welcome screen stands in for a swipe lock, so Android's own goes at once: anything Android asks at a wake (which app takes the
     // controller's USB signal) was closed behind it before it could be read. A PIN is still asked for when the player presses a button.
     KeyguardManager k = getSystemService(KeyguardManager.class);
@@ -154,7 +161,14 @@ public class Home extends Activity {
     Bitmap b = BitmapFactory.decodeFile(new java.io.File(getFilesDir(), "avatar.png").getPath());
     return b != null ? b : BitmapFactory.decodeResource(getResources(), R.drawable.avatar);
   }
-  private static final int FACE = 1, WALL = 2;
+  private static final int FACE = 1, WALL = 2, LIVE = 3, LOCKED = 4, ICON = 5, BADGE = 6;
+  private String iconFor, liveWas; // the app that gets the picture being chosen; the live wallpaper before a new one is looked at
+  private android.app.Dialog dialog;
+  private String again; // the app whose page of Android's is open: its menu is there again afterwards
+  @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("iconFor", iconFor); }
+  private String liveNow() { android.app.WallpaperInfo i = getSystemService(android.app.WallpaperManager.class).getWallpaperInfo(); return i == null ? null : i.getComponent().flattenToString(); }
+  /** Gone to sleep while a picture was read: the welcome screen is the real one then, not a try-on. */
+  private void tryOn(int what, int i) { if (shelf.locked() && shelf.trying == 0) { new java.io.File(getFilesDir(), what == BADGE ? "badge.new" : "lock.new").delete(); return; } shelf.tryOn(what, i); }
   private final Updater updater = new Updater(this);
   void redraw() { shelf.changed(); }
   private String version; // asked once: the red dot needs it at every frame
@@ -173,15 +187,45 @@ public class Home extends Activity {
     try { startActivityForResult(i, what); }
     catch (ActivityNotFoundException e) { Toast.makeText(this, say("Không mở được bộ chọn ảnh", "Could not open the picture picker"), Toast.LENGTH_SHORT).show(); }
   }
+  /** A window is see-through or not from its start, so going to or from a live wallpaper makes the screen anew. */
+  private void wall(int i) {
+    boolean was = walls.pick() == Walls.LIVE;
+    walls.choose(i);
+    if (was != (walls.pick() == Walls.LIVE)) recreate(); else shelf.changed();
+  }
   @Override protected void onActivityResult(int what, int result, Intent d) {
     super.onActivityResult(what, result, d);
-    if (result != RESULT_OK || d == null || d.getData() == null) return;
-    if (what == WALL) { new Thread(() -> {
+    if (what == LIVE) { // the answer itself says nothing: ask what is set now
+      String now = liveNow();
+      if (now != null && (result == RESULT_OK || !now.equals(liveWas))) wall(Walls.LIVE);
+      else if (result != RESULT_OK) shelf.chooserAt(WALL, 1);
+      else if (result == RESULT_OK) Toast.makeText(this, say("Chọn Màn hình chính thì hình động mới hiện ở đây", "Choose Home screen for it to show here"), Toast.LENGTH_LONG).show();
+      return;
+    }
+    if (result != RESULT_OK || d == null || d.getData() == null) { // thought better of it
+      if (what == ICON) shelf.menuAt(iconFor, shelf.ICON_); else if (what != 0) shelf.chooserAt(what, 0);
+      return;
+    }
+    if (what == ICON || what == BADGE) {
+      java.io.File to = what == BADGE ? new java.io.File(getFilesDir(), "badge.new") : iconFor == null ? null : icon(iconFor); iconFor = null;
+      if (to != null) new Thread(() -> {
+        try {
+          square(d.getData(), to, what == BADGE);
+          ui.post(() -> { if (what == ICON) load(); else tryOn(BADGE, Badge.OWN); });
+        } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
+          android.util.Log.w("Home", e);
+          ui.post(() -> Toast.makeText(this, say("Không đọc được ảnh này", "Could not read this picture"), Toast.LENGTH_SHORT).show());
+        }
+      }).start();
+      return;
+    }
+    if (what != FACE) { new Thread(() -> {
       boolean ok = false;
-      try { walls.take(d.getData()); ok = true; } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) { android.util.Log.w("Home", e); }
+      try { (what == LOCKED ? locks : walls).take(d.getData()); ok = true; } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) { android.util.Log.w("Home", e); }
       boolean fine = ok;
       ui.post(() -> {
-        if (fine) { walls.choose(Walls.OWN); shelf.changed(); }
+        if (fine && what == LOCKED) tryOn(LOCKED, Walls.OWN);
+        else if (fine) wall(Walls.OWN);
         else Toast.makeText(this, say("Không đọc được ảnh này", "Could not read this picture"), Toast.LENGTH_SHORT).show();
       });
     }).start(); return; }
@@ -218,8 +262,11 @@ public class Home extends Activity {
         App a = new App();
         a.cn = i.getComponentName();
         a.user = i.getUser();
-        a.name = i.getLabel().toString();
-        a.tile = tile(i.getIcon(480));
+        a.label = i.getLabel().toString();
+        a.name = names.getString(a.cn.flattenToString(), a.label);
+        Bitmap own = BitmapFactory.decodeFile(icon(a.cn.flattenToString()).getPath());
+        a.own = own != null;
+        a.tile = a.own ? own : tile(i.getIcon(480));
         a.back = backdrop(tint(a.tile));
         a.place = places.getInt(a.cn.flattenToString(), usual(i.getApplicationInfo()));
         found.add(a);
@@ -228,18 +275,59 @@ public class Home extends Activity {
         if (mine != loads) return;
         apps.clear();
         apps.addAll(found);
+        if (shelf.menu != null) { App m = null; for (App x : found) if (x.cn.equals(shelf.menu.cn)) m = x; shelf.menu = m; } // gone with the app, should it be uninstalled
         sort();
       });
     }).start();
   }
 
   private void sort() {
-    for (App a : apps) { a.used = used.getLong(a.cn.flattenToString(), 0); a.pin = pins.getLong(a.cn.flattenToString(), Long.MAX_VALUE); }
+    for (App a : apps) { a.used = used.getLong(a.cn.flattenToString(), 0); a.pin = pins.getLong(a.cn.flattenToString(), Long.MAX_VALUE); a.name = names.getString(a.cn.flattenToString(), a.label); a.place = places.getInt(a.cn.flattenToString(), a.place); } // as kept now: the list may have been read before a change
     Collator byName = Collator.getInstance();
     apps.sort((a, b) -> a.pin != b.pin ? Long.compare(a.pin, b.pin) : a.used != b.used ? Long.compare(b.used, a.used) : byName.compare(a.name, b.name));
     shelf.refresh();
   }
 
+
+  private java.io.File badgeFile() { return new java.io.File(getFilesDir(), "badge.png"); }
+  /** The middle of a picture, 256 each way. Not on the main thread. */
+  private void square(android.net.Uri from, java.io.File to, boolean clear) throws java.io.IOException {
+    Bitmap in = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), from), (dec, info, src) -> {
+      int w = info.getSize().getWidth(), h = info.getSize().getHeight(); float k = 256f / Math.min(w, h);
+      dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE); dec.setTargetSize(Math.max(256, Math.round(w * k)), Math.max(256, Math.round(h * k)));
+    });
+    Bitmap b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888); Canvas c = new Canvas(b);
+    if (!clear) c.drawColor(0xFF1C1F2A); // the button may have holes: the background shows in them
+    c.drawBitmap(in, (256 - in.getWidth()) / 2f, (256 - in.getHeight()) / 2f, null);
+    try (java.io.FileOutputStream o = new java.io.FileOutputStream(to)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+  }
+  /** The picture the player gave an app in place of its icon. */
+  private java.io.File icon(String app) { return new java.io.File(getFilesDir(), "icon-" + app.replace('/', '_') + ".png"); }
+  private void icon(App a) {
+    if (a.own) { icon(a.cn.flattenToString()).delete(); load(); }
+    else { iconFor = a.cn.flattenToString(); pickPicture(ICON); }
+  }
+
+  /** A name of the player's own; an empty one, or "Original name", brings the app's back. */
+  private void rename(App a) {
+    android.widget.EditText t = new android.widget.EditText(this);
+    t.setSingleLine(); t.setText(a.name); t.setSelectAllOnFocus(true); t.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+    t.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    t.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(40)});
+    android.widget.FrameLayout box = new android.widget.FrameLayout(this); int m = Math.round(22 * getResources().getDisplayMetrics().density); box.setPadding(m, m / 3, m, 0); box.addView(t);
+    android.app.AlertDialog d = new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle(say("Đổi tên", "Rename")).setView(box)
+        .setPositiveButton(say("Lưu", "Save"), (x, i) -> name(a, t.getText().toString())).setNeutralButton(say("Tên gốc", "Original name"), (x, i) -> name(a, "")).create();
+    t.setOnEditorActionListener((v, i, e) -> { if (e != null && e.getAction() != KeyEvent.ACTION_DOWN) return true; name(a, t.getText().toString()); d.dismiss(); return true; });
+    d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    d.setOnCancelListener(x -> shelf.menuAt(a.cn.flattenToString(), shelf.NAME));
+    dialog = d; d.show(); t.requestFocus();
+  }
+  private void name(App a, String to) {
+    to = to.trim(); String app = a.cn.flattenToString();
+    if (to.isEmpty() || to.equals(a.label)) names.edit().remove(app).apply(); else names.edit().putString(app, to).apply();
+    for (App x : apps) if (x.cn.equals(a.cn)) x.name = names.getString(app, x.label); // the list may have been read anew meanwhile
+    sort();
+  }
 
   /** Where an app sits until the player says: what came with Android only in the library, players and pictures under Đa phương tiện. */
   static int usual(ApplicationInfo a) {
@@ -253,11 +341,11 @@ public class Home extends Activity {
   private void pin(App a) {
     boolean on = a.pin == Long.MAX_VALUE;
     if (on) pins.edit().putLong(a.cn.flattenToString(), System.currentTimeMillis()).apply(); else pins.edit().remove(a.cn.flattenToString()).apply();
-    if (on && a.place == HIDDEN) place(a, GAMES);
+    if (on && a.place < 0) place(a, GAMES);
     sort();
   }
   private void place(App a, int where) {
-    if (where == HIDDEN && a.pin != Long.MAX_VALUE) pin(a);
+    if (where < 0 && a.pin != Long.MAX_VALUE) pin(a);
     a.place = where;
     places.edit().putInt(a.cn.flattenToString(), where).apply();
     shelf.refresh();
@@ -317,7 +405,7 @@ public class Home extends Activity {
   private void open(App a) {
     try {
       launcher.startMainActivity(a.cn, a.user, null, null);
-      opened = true;
+      opened = shelf.screen != shelf.LIBRARY; played.start(a.cn.flattenToString());
       used.edit().putLong(a.cn.flattenToString(), System.currentTimeMillis()).apply();
     } catch (RuntimeException e) {
       Toast.makeText(this, say("Không mở được ", "Could not open ") + a.name, Toast.LENGTH_SHORT).show();
@@ -325,7 +413,7 @@ public class Home extends Activity {
   }
 
   private void details(App a) {
-    try { launcher.startAppDetailsActivity(a.cn, a.user, null, null); }
+    try { launcher.startAppDetailsActivity(a.cn, a.user, null, null); again = a.cn.flattenToString(); }
     catch (RuntimeException e) { Toast.makeText(this, say("Không mở được thông tin app", "Could not open the app's page"), Toast.LENGTH_SHORT).show(); }
   }
 
@@ -351,7 +439,7 @@ public class Home extends Activity {
     private final RectF r = new RectF(), openBox = new RectF(), moreBox = new RectF();
     private final RectF[] bar = {new RectF(78, 24, 240, 100), new RectF(282, 24, 562, 100), new RectF(1032, 24, 1108, 100), new RectF(1136, 24, 1212, 100), new RectF(1224, 24, 1300, 100), new RectF(1312, 24, 1388, 100)};
     private final Typeface light = Typeface.create("sans-serif-light", Typeface.NORMAL), medium = Typeface.create("sans-serif-medium", Typeface.NORMAL), thin = Typeface.create("sans-serif-thin", Typeface.NORMAL);
-    private final Bitmap waves = waves(), dust = dust(), blue = backdrop(0xFF2A3FB0), gold = backdrop(0xFF4A3D3A);
+    private final Bitmap waves = waves(), blue = backdrop(0xFF2A3FB0);
     private final Bitmap logo = BitmapFactory.decodeResource(getResources(), R.drawable.mark);
     private Bitmap avatar = avatar();
     private final List<App> row = new ArrayList<>(), all = new ArrayList<>();
@@ -367,6 +455,8 @@ public class Home extends Activity {
     private boolean drag, panel;
     private Bitmap[] faces; // the pictures to choose from, in memory only while they are shown
     private int faceSel, choosing;
+    private boolean hasLive, calm;
+    private final Motion motion = new Motion();
     private boolean about;
     private int aboutSel; // the update button, the page
     private static final int FACES = 9; // cats in faces.jpg, 160 wide each, side by side
@@ -391,7 +481,7 @@ public class Home extends Activity {
         }
         @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
           if (menu != null || panel || faces != null || about) return true;
-          if (screen == LOCK) unlock();
+          if (trying != 0) tryNext(vx < 0 ? 1 : -1); else if (screen == LOCK) unlock();
           else if (screen == LIBRARY) libSel = clampLib(libSel + Math.round(-vy / u / 1500) * COLS);
           else sel = Math.round(clamp(pos - vx / u / 1800, row.size() + 1));
           return true;
@@ -411,15 +501,25 @@ public class Home extends Activity {
 
     void woke() { wokeAt = SystemClock.uptimeMillis(); invalidate(); }
     boolean locked() { return screen == LOCK; }
-    void lock() { menu = null; panel = false; faces = null; about = false; screen = LOCK; changed(); fade = 1; } // at once: the first picture after a wake
-    void home() { menu = null; panel = false; faces = null; about = false; screen = HOME; zone = ROW; sel = 0; pos = 0; changed(); }
+    /** Nothing of the last visit stays open: no dialog, no list of hidden apps, nothing half chosen. */
+    private void close() { again = null; dropTrial(); if (dialog != null) { dialog.dismiss(); dialog = null; } if (showGone) { showGone = false; refresh(); } }
+    void lock() { close(); menu = null; panel = false; faces = null; about = false; screen = LOCK; changed(); fade = 1; } // at once: the first picture after a wake
+    void home() { close(); menu = null; panel = false; faces = null; about = false; screen = HOME; zone = ROW; sel = 0; pos = 0; changed(); }
+    // Back is always one step: to what was open before this, not to the home screen.
+    private void panelAt(int row) { panel = true; panelSel = row; changed(); }
+    void chooserAt(int what, int past) { if (screen == LOCK) return; chooser(what); faceSel = faces.length + past; changed(); }
+    void menuAt(String app, int row) {
+      if (screen == LOCK || app == null) return;
+      for (App a : apps) if (a.cn.flattenToString().equals(app)) { menu = a; menuSel = 0; for (int i = 0; i < rows().length; i++) if (rows()[i] == row) menuSel = i; changed(); return; }
+    }
     void back() {
-      if (faces != null) { feel.play(Feel.BACK); chooser(0); return; }
-      if (about) { feel.play(Feel.BACK); about = false; changed(); return; }
+      if (trying != 0) { tried(false); return; }
+      if (faces != null) { boolean own = choosing == FACE; feel.play(Feel.BACK); chooser(0); if (!own) panelAt(Quick.WALL); return; }
+      if (about) { feel.play(Feel.BACK); about = false; panelAt(Quick.ABOUT); return; }
       if (panel) { panel(false); return; }
       if (menu != null || screen == LIBRARY || screen == HOME && zone != ROW) feel.play(Feel.BACK);
       if (menu != null) menu = null;
-      else if (screen == LIBRARY) { screen = HOME; zone = ROW; }
+      else if (screen == LIBRARY) { screen = HOME; zone = ROW; if (showGone) { showGone = false; refresh(); } }
       else if (screen == HOME && zone != ROW) zone = ROW;
       changed();
     }
@@ -427,7 +527,9 @@ public class Home extends Activity {
     void refresh() {
       App was = sel < row.size() ? row.get(sel) : null;
       row.clear(); all.clear(); shaders.clear(); // a shader keeps its picture, and the old ones are gone
-      for (App a : apps) { all.add(a); if (a.place == tab) row.add(a); }
+      gone = 0;
+      for (App a : apps) { if (a.place == AWAY) gone++; if (a.place != AWAY || showGone) all.add(a); if (a.place == tab) row.add(a); }
+      if (gone == 0) showGone = false;
       Collator byName = Collator.getInstance();
       all.sort((a, b) -> byName.compare(a.name, b.name));
       int i = row.indexOf(was);
@@ -438,12 +540,60 @@ public class Home extends Activity {
 
     private void changed() {
       App a = menu != null ? menu : current();
-      Bitmap want = screen == LOCK ? gold : walls.now != null ? walls.now : screen == LIBRARY || a == null ? blue : a.back;
+      Bitmap want = lockBack() ? locks.now : walls.now != null ? walls.now : screen == LIBRARY || a == null ? blue : a.back;
       if (want != back) { before = back; back = want; fade = 0; }
-      setContentDescription(about ? aboutText(aboutSel) : faces != null ? faceName(faceSel) : panel ? quick.name(panelSel) + " " + quick.value(panelSel, online()) : menu != null ? items()[menuSel] : screen == LOCK ? say("Nhấn nút bất kỳ để bắt đầu", "Press any button to start")
+      setContentDescription(about ? aboutText(aboutSel) : faces != null ? faceName(faceSel) : panel ? quick.name(panelSel) + " " + quick.value(panelSel, online()) : menu != null ? item(rows()[menuSel]) + (rows()[menuSel] == WHERE ? " " + placeName(placeAt()) : "") : screen == LOCK ? say("Nhấn nút bất kỳ để bắt đầu", "Press any button to start")
           : zone == BAR && screen == HOME ? new String[] {say("Trò chơi", "Games"), say("Đa phương tiện", "Media"), say("Điều khiển nhanh", "Quick controls"), say("Cài đặt", "Settings"), say("Đổi ảnh đại diện", "Change the picture"), say("Tắt màn hình", "Turn screen off")}[barSel] : a == null ? say("Thư viện", "Library") : a.name);
       invalidate();
     }
+    /** The welcome screen's picture also lies behind its own chooser. */
+    private boolean lockBack() { return screen == LOCK || faces != null && (choosing == LOCKED || choosing == BADGE); }
+    private final SharedPreferences badges = getSharedPreferences("locks", MODE_PRIVATE);
+    private int badge = badges.getInt("badge", Badge.first(Home.this));
+    private Bitmap ownBadge = badge == Badge.OWN ? BitmapFactory.decodeFile(badgeFile().getPath()) : null;
+    private java.io.File freshBadge() { return new java.io.File(getFilesDir(), "badge.new"); }
+    private void badge(int i) { badge = i; ownBadge = i == Badge.OWN ? BitmapFactory.decodeFile((freshBadge().exists() ? freshBadge() : badgeFile()).getPath()) : null; }
+
+    /** Trying on: the welcome screen with a background or a button that is only kept when the player says so. */
+    private int trying; // LOCKED, BADGE or 0
+    private final RectF useBox = new RectF(), otherBox = new RectF();
+    void tryOn(int what, int i) {
+      if (what == BADGE) badge(i); else locks.tryOn(i);
+      menu = null; panel = false; faces = null; about = false; trying = what; screen = LOCK; shaders.clear(); woke(); changed();
+    }
+    private void tryNext(int by) {
+      int n = trying == BADGE ? Badge.COUNT : Walls.LOCK.length, at = tried(); // one's own picture is not among them
+      at = ((at >= n ? by > 0 ? -1 : n : at) + by + n) % n;
+      feel.play(Feel.MOVE); tryOn(trying, trying == BADGE ? at : Walls.LOCK[at]);
+    }
+    private int tried() {
+      if (trying == BADGE) return badge;
+      for (int i = 0; i < Walls.LOCK.length; i++) if (Walls.LOCK[i] == locks.pick()) return i;
+      return Walls.LOCK.length;
+    }
+    /** @param keep else back to the chooser, on the one just tried */
+    private void tried(boolean keep) {
+      int what = trying, at = tried();
+      feel.play(keep ? Feel.PRESS : Feel.BACK);
+      if (keep) {
+        if (what == LOCKED) locks.keep();
+        else { if (badge == Badge.OWN && freshBadge().exists()) freshBadge().renameTo(badgeFile()); badges.edit().putInt("badge", badge).apply(); }
+      }
+      dropTrial(); screen = HOME;
+      chooser(what); faceSel = at; changed();
+    }
+    /** Whatever was not kept is as if never chosen. */
+    private void dropTrial() {
+      if (trying == 0) return;
+      trying = 0; locks.undo(); freshBadge().delete(); badge(badges.getInt("badge", Badge.first(Home.this))); shaders.clear();
+    }
+    /** One's own picture and another app's wallpaper are not ours to move. */
+    private boolean canMove() { return choosing != BADGE && chosen().pick() != Walls.OWN && chosen().pick() != Walls.LIVE; }
+    private Walls chosen() { return choosing == LOCKED ? locks : walls; }
+    private int gone; // apps hidden from the library as well
+    private boolean showGone;
+    private final RectF goneBox = new RectF(1230, 46, 1640, 106);
+    private void showGone() { feel.play(Feel.TAB); showGone = !showGone; refresh(); }
     private App current() {
       if (screen == LIBRARY) return all.isEmpty() ? null : all.get(libSel);
       return sel < row.size() ? row.get(sel) : null;
@@ -455,22 +605,47 @@ public class Home extends Activity {
     private void menu(App a) { feel.play(Feel.OPEN); menu = a; menuSel = 0; changed(); }
 
     // The menu of an app: open, the two places on the home screen (or away from it), Android's page for it.
-    private String[] items() {
-      return new String[] {say("Mở", "Open"), menu.pin == Long.MAX_VALUE ? say("Ghim lên đầu", "Pin to the front") : say("Bỏ ghim", "Unpin"), (menu.place == GAMES ? "✓  " : "") + say("Hiện ở Trò chơi", "Show in Games"),
-          (menu.place == MEDIA ? "✓  " : "") + say("Hiện ở Đa phương tiện", "Show in Media"),
-          (menu.place == HIDDEN ? "✓  " : "") + say("Chỉ để trong Thư viện", "Only in the Library"), say("Thông tin, gỡ app", "Info, uninstall")};
+    // The menu of an app. On the home screen: pin it or take it off; in the library, where apps are arranged: one row of four for where it shows.
+    private static final int PIN = 0, OFF = 1, WHERE = 2, ICON_ = 3, NAME = 4, STOP = 5;
+    private final int[] atHome = {PIN, OFF, ICON_, NAME, STOP}, inLibrary = {WHERE, ICON_, NAME, STOP};
+    private int[] rows() { return screen == LIBRARY ? inLibrary : atHome; }
+    private final int[] PLACES = {GAMES, MEDIA, HIDDEN, AWAY};
+    private String placeName(int i) { return new String[] {say("Trò chơi", "Games"), say("Đa phương tiện", "Media"), say("Thư viện", "Library"), say("Ẩn", "Hidden")}[i]; }
+    private int placeAt() { for (int i = 0; i < 4; i++) if (PLACES[i] == menu.place) return i; return 2; }
+    private String item(int row) {
+      switch (row) {
+        case PIN: return menu.pin == Long.MAX_VALUE ? say("Ghim lên đầu", "Pin to the front") : say("Bỏ ghim", "Unpin");
+        case OFF: return say("Ẩn khỏi màn hình chính", "Hide from the home screen");
+        case WHERE: return say("Hiện ở", "Show in");
+        case ICON_: return menu.own ? say("Trả lại icon gốc", "Restore the icon") : say("Đổi icon", "Change the icon");
+        case NAME: return say("Đổi tên", "Rename");
+        default: return say("Đóng hẳn, gỡ app", "Force stop, uninstall");
+      }
     }
     private void choose(int i) {
+      int row = rows()[i];
+      if (row == WHERE) { where((placeAt() + 1) % 4); return; }
       feel.play(Feel.PRESS);
       App a = menu;
       menu = null;
-      if (i == 0) open(a);
-      else if (i == 1) pin(a);
-      else if (i == 5) details(a);
-      else place(a, i == 2 ? GAMES : i == 3 ? MEDIA : HIDDEN);
+      if (row == PIN) pin(a);
+      else if (row == OFF) { place(a, HIDDEN); Toast.makeText(Home.this, say("Vẫn còn trong Thư viện", "Still in the Library"), Toast.LENGTH_SHORT).show(); }
+      else if (row == ICON_) icon(a);
+      else if (row == NAME) rename(a);
+      else details(a);
       changed();
     }
-    private void menuBox(int i) { float t = tall / 2 - 6 * 44 + 40 + i * 88; r.set(650, t, 1270, t + 80); }
+    private void where(int i) {
+      if (i < 0 || i > 3) { feel.play(Feel.END); return; }
+      feel.play(Feel.MOVE); place(menu, PLACES[i]);
+    }
+    private float menuTall() { return screen == LIBRARY ? 530 : 560; }
+    private void menuBox(int i) {
+      float t = tall / 2 - menuTall() / 2;
+      if (rows()[i] == WHERE) r.set(594, t + 180, 1326, t + 248);
+      else { t += screen == LIBRARY ? 282 + (i - 1) * 76 : 142 + i * 76 + (i > 1 ? 18 : 0); r.set(588, t, 1332, t + 74); }
+    }
+    private void whereBox(int i) { menuBox(0); float w = (r.width() - 12) / 4; r.set(r.left + 6 + i * w, r.top + 6, r.left + 6 + (i + 1) * w, r.bottom - 6); }
 
     private void press() {
       if (screen == LOCK) { unlock(); return; }
@@ -492,13 +667,20 @@ public class Home extends Activity {
 
     // Choosing a picture, for the player (the app's own and a few cats) or for the background; the last place is one from the Portal.
     private void chooser(int what) {
-      faceSel = what == WALL ? walls.pick() : 0; // the last place stands for a picture of one's own
       choosing = what;
+      faceSel = what == WALL ? walls.pick() : 0; // the last place stands for a picture of one's own
+      if (what == LOCKED) { faceSel = Walls.LOCK.length; for (int i = 0; i < Walls.LOCK.length; i++) if (Walls.LOCK[i] == locks.pick()) faceSel = i; }
       shaders.clear(); // a shader keeps its picture
       if (what == 0) { faces = null; changed(); return; }
       panel = false;
-      Bitmap[] l = new Bitmap[what == WALL ? Walls.SCENES + 1 : FACES + 1];
-      if (what == WALL) { l[0] = backdrop(0xFF2A3FB0); for (int i = 1; i < l.length; i++) l[i] = Walls.scene(i, 320, 180); }
+      if (what == BADGE) faceSel = badge;
+      hasLive = what == WALL && Walls.hasLive(getContext());
+      Bitmap[] l = new Bitmap[what == BADGE ? Badge.COUNT : what == LOCKED ? Walls.LOCK.length : what == WALL ? Walls.SCENES + 1 : FACES + 1];
+      if (what == BADGE) for (int i = 0; i < l.length; i++) {
+        l[i] = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888); Canvas v = new Canvas(l[i]); v.drawColor(0xFF2B2F42); Badge.draw(v, i, 160, 90, logo);
+      }
+      else if (what == LOCKED) for (int i = 0; i < l.length; i++) l[i] = Walls.scene(Walls.LOCK[i], 320, 180);
+      else if (what == WALL) { l[0] = backdrop(0xFF2A3FB0); for (int i = 1; i < l.length; i++) l[i] = Walls.scene(i, 320, 180); }
       else {
         l[0] = BitmapFactory.decodeResource(getResources(), R.drawable.avatar);
         Bitmap all = BitmapFactory.decodeResource(getResources(), R.drawable.faces);
@@ -509,8 +691,17 @@ public class Home extends Activity {
     }
     private void face(int i) {
       int what = choosing;
+      if (i == -1) { chosen().moves(!chosen().moves); changed(); return; }
+      if (i < -1) { chooser(TABS[i + 4]); faceSel = i; changed(); return; }
       if (i == faces.length) { chooser(0); pickPicture(what); return; }
-      if (what == WALL) walls.choose(i);
+      if (i > faces.length) {
+        chooser(0);
+        liveWas = liveNow(); dialog = Walls.live(Home.this, LIVE, () -> chooserAt(WALL, 1));
+        return;
+      }
+      if (what == BADGE) { tryOn(BADGE, i); return; }
+      if (what == LOCKED) { tryOn(LOCKED, Walls.LOCK[i]); return; }
+      if (what == WALL) wall(i);
       else {
         avatar = faces[i];
         try { if (i == 0) new java.io.File(getFilesDir(), "avatar.png").delete(); else keepAvatar(avatar); }
@@ -518,72 +709,99 @@ public class Home extends Activity {
       }
       chooser(0);
     }
+    private int lastFace() { return faces.length + (hasLive ? 1 : 0); }
+    // Over the backgrounds: what they are for (-4, -3, -2), and whether they move (-1).
+    private final int[] TABS = {WALL, LOCKED, BADGE};
     private void faceBox(int i) {
-      if (choosing == WALL) { float x = 386 + i % 4 * 292, y = tall / 2 - 128 + i / 4 * 208; r.set(x, y, x + 272, y + 153); }
+      if (i == -1 && !canMove()) { r.setEmpty(); return; }
+      if (i < 0) { float x = 386 + (i + 4) * 292; r.set(x, tall / 2 - 226, x + 272, tall / 2 - 166); return; } // over the four columns below
+      if (choosing != FACE) { float x = 386 + i % 4 * 292, y = tall / 2 - 128 + i / 4 * 208; r.set(x, y, x + 272, y + 153); }
       else { float x = 588 + i % 4 * 196, y = tall / 2 - 233 + i / 4 * 190; r.set(x, y, x + 156, y + 156); }
     }
-    private void chooserBox() { if (choosing == WALL) r.set(330, tall / 2 - 262, 1590, tall / 2 + 300); else r.set(530, tall / 2 - 359, 1390, tall / 2 + 357); }
+    private void chooserBox() { if (choosing != FACE) r.set(330, tall / 2 - 262, 1590, tall / 2 + 300); else r.set(530, tall / 2 - 359, 1390, tall / 2 + 357); }
     private String faceName(int i) {
+      if (i < -1) return new String[] {say("Màn hình chính", "Home screen"), say("Màn hình khóa", "Lock screen"), say("Nút mở khóa", "Unlock button")}[i + 4];
+      if (i < 0) return say("Chuyển động: ", "Motion: ") + (chosen().moves ? say("Bật", "On") : say("Tắt", "Off"));
       if (i == faces.length) return say("Trong máy", "On device");
-      if (choosing != WALL) return say("Ảnh ", "Picture ") + (i + 1);
-      return (Zh.isZh() ? new String[] {"应用配色", "夜山", "日落", "极光", "星云", "纯深色"}
-          : vi() ? new String[] {"Theo app", "Núi đêm", "Hoàng hôn", "Cực quang", "Tinh vân", "Tối giản"}
-          : new String[] {"App colour", "Night mountains", "Sunset", "Northern lights", "Nebula", "Plain dark"})[i];
+      if (i > faces.length) return say("Hình động", "Live wallpaper");
+      if (choosing == FACE) return say("Ảnh ", "Picture ") + (i + 1);
+      if (choosing == BADGE) return Badge.name(i);
+      return wallName(choosing == LOCKED ? Walls.LOCK[i] : i);
+    }
+    private String wallName(int i) {
+      if (i >= Walls.GOLD) return new String[] {say("Hạt vàng", "Gold dust"), say("Dải xanh", "Blue stream"), say("Đốm tím", "Violet lights")}[i - Walls.GOLD];
+      return new String[] {say("Theo app", "App colour"), say("Núi đêm", "Night mountains"), say("Hoàng hôn", "Sunset"), say("Cực quang", "Northern lights"), say("Tinh vân", "Nebula"), say("Tối giản", "Plain dark")}[i];
     }
     private void drawFaces(Canvas c) {
-      boolean wall = choosing == WALL;
+      boolean wall = choosing != FACE;
       float round = wall ? 18 : 78;
       p.setColor(0x99000000); c.drawRect(0, 0, 1920, tall, p);
       chooserBox(); p.setColor(0xF21F2230); c.drawRoundRect(r, 32, 32, p);
-      text(c, wall ? say("Chọn ảnh nền", "Choose a background") : say("Chọn ảnh đại diện", "Choose your picture"), r.left + 58, r.top + 76, 38, light, 0xFFFFFFFF, Paint.Align.LEFT);
-      for (int i = 0; i <= faces.length; i++) {
+      if (!wall) fit(c, say("Chọn ảnh đại diện", "Choose your picture"), r.left + 58, r.top + 76, 38, light, 0xFFFFFFFF, Paint.Align.LEFT, 740);
+      if (wall) {
+        for (int i = -4; i < (canMove() ? 0 : -1); i++) {
+          boolean here = i < -1 && TABS[i + 4] == choosing;
+          faceBox(i); p.setColor(here ? 0xFFFFFFFF : i == -1 && chosen().moves ? 0xFF3B82F6 : 0x26FFFFFF); c.drawRoundRect(r, 30, 30, p);
+          fit(c, faceName(i), r.centerX(), r.centerY() + 9, 25, medium, here ? 0xFF14151C : 0xFFFFFFFF, Paint.Align.CENTER, r.width() - 36);
+          if (faceSel == i) { faceBox(i); ring(c, 30); }
+        }
+      }
+      for (int i = 0; i <= lastFace(); i++) {
         faceBox(i);
         if (i < faces.length) picture(c, faces[i], round);
         else {
           p.setColor(0x26FFFFFF); c.drawRoundRect(r, round, round, p);
           p.setColor(0xFFFFFFFF); float x = r.centerX(), y = r.centerY() - (wall ? 0 : 16);
-          c.drawRoundRect(x - 20, y - 3, x + 20, y + 3, 3, 3, p); c.drawRoundRect(x - 3, y - 20, x + 3, y + 20, 3, 3, p);
-          if (!wall) text(c, faceName(i), x, y + 52, 22, Typeface.DEFAULT, 0xFFFFFFFF, Paint.Align.CENTER);
+          if (i > faces.length) { Path t = new Path(); t.moveTo(x - 15, y - 21); t.lineTo(x + 21, y); t.lineTo(x - 15, y + 21); t.close(); c.drawPath(t, p); }
+          else { c.drawRoundRect(x - 20, y - 3, x + 20, y + 3, 3, 3, p); c.drawRoundRect(x - 3, y - 20, x + 3, y + 20, 3, 3, p); }
+          if (!wall) fit(c, faceName(i), x, y + 52, 22, Typeface.DEFAULT, 0xFFFFFFFF, Paint.Align.CENTER, 130);
         }
-        if (wall) { faceBox(i); text(c, faceName(i), r.left + 4, r.bottom + 34, 23, Typeface.DEFAULT, i == faceSel ? 0xFFFFFFFF : 0xB3FFFFFF, Paint.Align.LEFT); }
+        if (wall) { faceBox(i); fit(c, faceName(i), r.left + 4, r.bottom + 34, 23, Typeface.DEFAULT, i == faceSel ? 0xFFFFFFFF : 0xB3FFFFFF, Paint.Align.LEFT, 266); }
         if (i == faceSel) { faceBox(i); ring(c, round); }
       }
     }
 
+    private Bitmap code; // the way to the Discord for a phone's camera, read when first shown
     private void drawAbout(Canvas c) {
-      boolean zh = Zh.isZh();
+      boolean z = Zh.isZh(); // Simplified Chinese: five buttons, the fork's repository is listed too
       p.setColor(0x99000000); c.drawRect(0, 0, 1920, tall, p);
-      float top = tall / 2 - (zh ? 400 : 370), bottom = tall / 2 + (zh ? 410 : 370);
-      r.set(460, top, 1460, bottom); p.setColor(0xF21F2230); c.drawRoundRect(r, 32, 32, p);
-      float y = top + 90;
-      text(c, "Portal Launcher", 530, y, 52, light, 0xFFFFFFFF, Paint.Align.LEFT);
-      text(c, say("Phiên bản ", "Version ") + version(), 1390, y, 27, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.RIGHT);
-      String[] l = zh ? new String[] {"专为运行 Android 的 Portal 打造的轻量主屏幕，免费开源。", "作者：Kyozx  中文化：秀一同学", "适用于已刷入 Andy Nguyen (TheOfficialFloW) Q-HEN 的设备。",
-              "无广告、不收集数据，仅联网检查更新。", "个人项目，与 Sony 无关。"}
-          : vi() ? new String[] {"Màn hình chính nhẹ cho Portal chạy Android, miễn phí, mã nguồn mở.", "Người làm: Kyozx", "Dành cho máy đã cài Q-HEN của Andy Nguyen (TheOfficialFloW).",
-              "Không quảng cáo, không lấy dữ liệu, chỉ lên mạng xem bản mới.", "Dự án cá nhân, không liên quan tới Sony."}
-          : new String[] {"A light home screen for a Portal that runs Android. Free and open source.", "Made by Kyozx", "For devices with Q-HEN by Andy Nguyen (TheOfficialFloW).",
-              "No ads, nothing collected, online only to check for updates.", "A personal project, not affiliated with Sony."};
-      p.setTypeface(Typeface.DEFAULT); p.setTextSize(28);
-      float wide = 860; for (String one : l) wide = Math.max(wide, p.measureText(one)); // all smaller together when one is too long for the box
-      int step = zh ? 46 : 54, rows = zh ? 62 : 76;
-      for (int i = 0; i < l.length; i++) text(c, l[i], 530, y + rows + i * step, 28 * 860 / wide, Typeface.DEFAULT, i == 1 ? 0xFFFFFFFF : 0xCCFFFFFF, Paint.Align.LEFT);
+      float top = tall / 2 - (z ? 368 : 315);
+      r.set(370, top, 1550, top + (z ? 736 : 630)); p.setColor(0xF51D2030); c.drawRoundRect(r, 34, 34, p);
+      text(c, "Portal Launcher", 430, top + 92, 48, light, 0xFFFFFFFF, Paint.Align.LEFT);
+      text(c, say("Bản ", "Version ") + version(), 1060, top + 92, 25, Typeface.DEFAULT, 0x99FFFFFF, Paint.Align.RIGHT);
       for (int i = 0; i < aboutButtons(); i++) {
-        aboutBox(i); p.setColor(0x24FFFFFF); c.drawRoundRect(r, 18, 18, p);
-        if (i == aboutSel) ring(c, 18);
-        aboutBox(i);
-        text(c, aboutText(i), 960, r.centerY() + 10, 29, medium, 0xFFFFFFFF, Paint.Align.CENTER);
+        aboutBox(i); p.setColor(0x24FFFFFF); c.drawRoundRect(r, 35, 35, p);
+        if (i == aboutSel) ring(c, 35);
+        aboutBox(i); fit(c, aboutText(i), r.centerX(), r.centerY() + 9, 27, medium, 0xFFFFFFFF, Paint.Align.CENTER, r.width() - 50);
       }
+      float y = top + (z ? 560 : 420);
+      for (String one : new String[] {say("Màn hình chính nhẹ cho Portal chạy Android, miễn phí, mã nguồn mở.", "A light home screen for a Portal that runs Android. Free and open source."),
+          say("Dành cho máy đã cài Q-HEN của Andy Nguyen (TheOfficialFloW).", "For devices with Q-HEN by Andy Nguyen (TheOfficialFloW)."), say("Người làm: Kyozx", "Made by Kyozx") + (z ? "。" : ". ") + say("Dự án cá nhân, không liên quan tới Sony.", "A personal project, not affiliated with Sony.")}) {
+        android.text.TextPaint q = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG); q.setTextSize(21); q.setColor(0xA6FFFFFF);
+        android.text.StaticLayout t = android.text.StaticLayout.Builder.obtain(one, 0, one.length(), q, 630).setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END).build();
+        c.save(); c.translate(430, y); t.draw(c); c.restore(); y += t.getHeight() + 8;
+      }
+      if (code == null) { BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false; code = BitmapFactory.decodeResource(getResources(), R.drawable.discord, o); }
+      r.set(1135, top + 62, 1495, top + 422); p.setColor(0xFFFFFFFF); c.drawRoundRect(r, 26, 26, p);
+      r.inset(12, 12); p.setFilterBitmap(false); c.drawBitmap(code, null, r, p); p.setFilterBitmap(true);
+      text(c, "Q-HEN Discord", 1315, top + 478, 31, medium, 0xFFFFFFFF, Paint.Align.CENTER);
+      fit(c, say("Quét bằng điện thoại để hỏi, góp ý", "Scan with your phone for help and ideas"), 1315, top + 518, 22, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.CENTER, 400);
     }
-    private int aboutButtons() { return Zh.isZh() ? 4 : 3; } // the Chinese page adds the fork's repository under the author's
-    private void aboutBox(int i) { float t = (Zh.isZh() ? tall / 2 + 4 : tall / 2 + 66) + i * 98; r.set(530, t, 1390, t + 80); }
-    private String aboutUrl(int i) { return i == 3 ? FORK : PAGE; }
+    // Update and the daily look over the whole width, GitHub and Discord side by side below; the Chinese page lists the fork's repository under them.
+    private int aboutButtons() { return Zh.isZh() ? 5 : 4; }
+    private void aboutBox(int i) {
+      if (Zh.isZh()) { float zt = tall / 2 - 368 + 138 + i * 80; r.set(430, zt, 1060, zt + 72); return; }
+      float t = tall / 2 - 315 + 138 + Math.min(i, 2) * 88; r.set(i == 3 ? 750 : 430, t, i == 2 ? 740 : 1060, t + 72);
+    }
     private String aboutText(int i) {
       if (i == 0) return updater.label;
       if (i == 1) return say("Tự kiểm tra mỗi ngày: ", "Check once a day: ") + (updater.daily() ? say("Bật", "On") : say("Tắt", "Off"));
-      return aboutUrl(i).substring(8);
+      if (i == 2) return "GitHub";
+      if (i == 3) return "Discord";
+      return FORK.substring(8);
     }
-    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(aboutUrl(i)); changed(); }
+    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(i == 2 ? PAGE : i == 3 ? DISCORD : FORK); changed(); }
+    private static final String DISCORD = "https://discord.gg/QpqUGymtwa";
     private void openPage(String page) {
       try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
       catch (ActivityNotFoundException e) { Toast.makeText(Home.this, page, Toast.LENGTH_LONG).show(); }
@@ -595,6 +813,7 @@ public class Home extends Activity {
     /** Only what this system can open is shown. */
     void look() {
       quick.look();
+      calm = getSystemService(PowerManager.class).isPowerSaveMode();
       boolean gear = Quick.opens(Home.this, new Intent(Settings.ACTION_SETTINGS));
       bar[2].offsetTo(gear ? 1032 : 1136, 24);
       if (gear) bar[3].set(1136, 24, 1212, 100); else bar[3].setEmpty();
@@ -683,17 +902,18 @@ public class Home extends Activity {
       p.setStyle(Paint.Style.FILL);
       if (noteKeys) { for (int i = 0; i < 4; i++) c.drawRect(x + 52 + i * 7, 178, x + 55 + i * 7, 181, p); c.drawRect(x + 56, 187, x + 72, 190, p); }
       else { c.drawRect(x + 83, 180, x + 87, 188, p); c.drawRect(x + 51, 177, x + 51 + 26 * Math.max(0.15f, battery / 100f), 191, p); }
-      text(c, noteTitle, x + 122, 176, 32, medium, 0xFFFFFFFF, Paint.Align.LEFT);
-      text(c, noteText, x + 122, 216, 26, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.LEFT);
+      fit(c, noteTitle, x + 122, 176, 32, medium, 0xFFFFFFFF, Paint.Align.LEFT, 455);
+      fit(c, noteText, x + 122, 216, 26, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.LEFT, 455);
       c.restore();
       if (t < 0.4f || t > stay) postInvalidateOnAnimation(); else postInvalidateDelayed(Math.round((stay - t) * 1000) + 1);
     }
 
     private void tap(float x, float y) {
+      if (trying != 0) { if (useBox.contains(x, y)) tried(true); else if (otherBox.contains(x, y)) tried(false); else tryNext(x < 960 ? -1 : 1); return; }
       if (screen == LOCK) { unlock(); return; }
       if (about) { for (int i = 0; i < aboutButtons(); i++) { aboutBox(i); if (r.contains(x, y)) { aboutPress(i); return; } } back(); return; }
       if (faces != null) {
-        for (int i = 0; i <= faces.length; i++) { faceBox(i); if (r.contains(x, y)) { feel.play(Feel.PRESS); face(i); return; } }
+        for (int i = choosing == FACE ? 0 : -4; i <= lastFace(); i++) { faceBox(i); if (r.contains(x, y)) { feel.play(Feel.PRESS); face(i); return; } }
         chooserBox();
         if (!r.contains(x, y)) back();
         return;
@@ -706,10 +926,12 @@ public class Home extends Activity {
         return;
       }
       if (menu != null) {
-        for (int i = 0; i < 6; i++) { menuBox(i); if (r.contains(x, y)) { choose(i); return; } }
+        if (screen == LIBRARY) for (int i = 0; i < 4; i++) { whereBox(i); if (r.contains(x, y)) { menuSel = 0; where(i); return; } }
+        for (int i = 0; i < rows().length; i++) { menuBox(i); if (rows()[i] != WHERE && r.contains(x, y)) { choose(i); return; } }
         back();
         return;
       }
+      if (screen == LIBRARY && gone > 0 && goneBox.contains(x, y)) { showGone(); return; }
       if (screen == LIBRARY && y < 170) { back(); return; }
       int i = at(x, y);
       if (screen == LIBRARY) { if (i >= 0) { libSel = i; press(); } return; }
@@ -749,6 +971,14 @@ public class Home extends Activity {
 
     @Override public boolean onKeyDown(int k, KeyEvent e) {
       if (k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN || k == KeyEvent.KEYCODE_VOLUME_MUTE) return super.onKeyDown(k, e);
+      if (trying != 0) {
+        if (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT) tryNext(k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+        else if (e.getRepeatCount() > 0) return true;
+        else if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) tried(true);
+        else if (k == KeyEvent.KEYCODE_BUTTON_B) tried(false);
+        else return super.onKeyDown(k, e);
+        return true;
+      }
       if (screen == LOCK) { if (e.getRepeatCount() == 0) unlock(); return true; }
       int dx = k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 0;
       int dy = k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : k == KeyEvent.KEYCODE_DPAD_UP ? -1 : 0;
@@ -759,7 +989,7 @@ public class Home extends Activity {
         case KeyEvent.KEYCODE_BUTTON_B: if (first) back(); return true;
         case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_MENU:
           if (first && menu == null && faces == null && !about && !panel && current() != null) menu(current()); return true;
-        case KeyEvent.KEYCODE_BUTTON_Y: if (first && menu == null && faces == null && !about && screen == HOME) panel(!panel); return true;
+        case KeyEvent.KEYCODE_BUTTON_Y: if (first && menu == null && faces == null && !about) { if (screen == HOME) panel(!panel); else if (screen == LIBRARY && gone > 0) showGone(); } return true;
         case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_BUTTON_R1:
           if (first && menu == null && faces == null && !about && !panel && screen == HOME) { zone = ROW; tab(k == KeyEvent.KEYCODE_BUTTON_L1 ? 0 : 1); } return true;
         default: return super.onKeyDown(k, e);
@@ -774,10 +1004,11 @@ public class Home extends Activity {
         invalidate();
         return;
       }
-      if (about) { int n = dy != 0 ? Math.max(0, Math.min(aboutButtons() - 1, aboutSel + dy)) : aboutSel; if (n != aboutSel) { aboutSel = n; feel.play(Feel.MOVE); changed(); } return; }
-      if (faces != null) { int to = faceSel + dx + dy * 4, last = faces.length; if (dy > 0 && to > last && faceSel / 4 < last / 4) to = last; if (to >= 0 && to <= last) faceSel = to; }
+      if (about) { int n = Zh.isZh() ? (int) clamp(aboutSel + (dy != 0 ? dy : dx), aboutButtons() - 1) : dy > 0 ? Math.min(aboutSel == 3 ? 3 : 2, aboutSel + 1) : dy < 0 ? Math.max(0, Math.min(1, aboutSel - 1)) : aboutSel < 2 ? aboutSel : dx > 0 ? 3 : 2; if (n != aboutSel) { aboutSel = n; feel.play(Feel.MOVE); changed(); } return; }
+      if (faces != null) { int to = faceSel + dx + dy * 4, last = lastFace(); if (dy > 0 && to > last && faceSel / 4 < last / 4) to = last; int edge = canMove() ? -1 : -2; if (faceSel < 0) faceSel = dy > 0 ? faceSel + 4 : Math.max(-4, Math.min(edge, faceSel + dx)); else if (to >= 0 && to <= last) faceSel = to; else if (dy < 0 && choosing != FACE) faceSel = Math.min(edge, faceSel - 4); }
       else if (panel) { do panelSel = (int) clamp(panelSel + dy, Quick.ROWS); while (!quick.has(panelSel)); } // the first and the last are always there
-      else if (menu != null) menuSel = (int) clamp(menuSel + dy, 6);
+      else if (menu != null && rows()[menuSel] == WHERE && dx != 0) { where(placeAt() + dx); return; }
+      else if (menu != null) menuSel = (int) clamp(menuSel + dy, rows().length);
       else if (screen == LIBRARY) {
         int to = libSel + dx + dy * COLS;
         if (dy > 0 && to >= all.size() && libSel / COLS < (all.size() - 1) / COLS) to = all.size() - 1;
@@ -799,6 +1030,11 @@ public class Home extends Activity {
     private void text(Canvas c, String s, float x, float y, float size, Typeface f, int color, Paint.Align a) {
       p.setShader(null); p.setStyle(Paint.Style.FILL); p.setTypeface(f); p.setTextSize(size); p.setColor(color); p.setTextAlign(a);
       c.drawText(s, x, y, p);
+    }
+    /** Smaller when a language needs more room than there is. */
+    private void fit(Canvas c, String s, float x, float y, float size, Typeface f, int color, Paint.Align a, float wide) {
+      p.setTypeface(f); p.setTextSize(size);
+      text(c, s, x, y, size * Math.min(1, wide / p.measureText(s)), f, color, a);
     }
     private void short_(Canvas c, String s, float x, float y, float size, int color, float wide, Paint.Align a) {
       p.setTypeface(Typeface.DEFAULT); p.setTextSize(size);
@@ -823,7 +1059,17 @@ public class Home extends Activity {
       p.setShader(null);
     }
 
+    /** With a moving background only that is drawn anew; what stands still over it is kept as it was recorded. */
+    private final RenderNode still = new RenderNode("still"), low = new RenderNode("low");
+    private boolean ticked;
+    private long flowAt;
+    private Bitmap lowOf; private int lowPick; // what the kept background shows
+    private float flow; // the background's own time: it goes on where it was after another app
+    private final Runnable tick = () -> { ticked = true; super.invalidate(); };
+    @Override public void invalidate() { ticked = false; super.invalidate(); } // anything else may have changed a word
+
     @Override protected void onDraw(Canvas c) {
+      boolean same = ticked && still.hasDisplayList() && screen != LOCK; ticked = false; removeCallbacks(tick);
       u = getWidth() / 1920f;
       tall = getHeight() / u;
       boolean moving = false;
@@ -832,25 +1078,45 @@ public class Home extends Activity {
         float want = Math.max(0, Math.min(end(), (libSel / COLS) * GH - GH * 0.35f));
         if (Math.abs(want - scroll) > 0.5f) { scroll += (want - scroll) * 0.24f; moving = true; } else scroll = want;
       }
-      if (fade < 1) { fade = Math.min(1, fade + 0.09f); moving = true; }
+      boolean sliding = moving, fading = fade < 1;
+      if (fading) { fade = Math.min(1, fade + 0.09f); moving = true; }
 
+      if (walls.pick() == Walls.LIVE) c.drawColor(0, PorterDuff.Mode.CLEAR); // else each shade lies on the last one
       c.save();
       c.scale(u, u);
       r.set(0, 0, 1920, tall);
       p.setColor(0xFFFFFFFF);
-      if (fade < 1) c.drawBitmap(before, null, r, p);
+      Walls w = lockBack() ? locks : walls;
+      boolean alive = w.moves && !calm && w.pick() != Walls.OWN && w.pick() != Walls.LIVE;
+      boolean less = alive && c.isHardwareAccelerated(); // what moves is drawn at the size its picture has anyway, 1280 across, and spread out once
+      // The row comes first: while it slides the background stands, and it never needs more than thirty pictures a second.
+      boolean again = !less || fading || !low.hasDisplayList() || lowOf != back || lowPick != w.pick() || !sliding && SystemClock.uptimeMillis() - flowAt >= 30;
+      if (!less) low.discardDisplayList(); else { lowOf = back; lowPick = w.pick(); }
+      Canvas full = c;
+      if (again) {
+      if (less) { low.setPosition(0, 0, 1280, Math.round(tall * 2 / 3)); low.setUseCompositingLayer(true, null); c = low.beginRecording(); c.scale(2 / 3f, 2 / 3f); }
+      if (fade < 1) { if (back == walls.now && walls.pick() == Walls.LIVE) p.setAlpha(Math.round(255 * (1 - fade))); c.drawBitmap(before, null, r, p); } // the live one shows through
       p.setAlpha(Math.round(255 * fade));
       c.drawBitmap(back, null, r, p);
       p.setAlpha(255);
-      if (screen == LOCK || walls.now == null) c.drawBitmap(screen == LOCK ? dust : waves, null, r, p);
+      if (alive) { long now = SystemClock.uptimeMillis(); flow = (flow + Math.min(100, now - flowAt) / 1000f) % 7200; flowAt = now; motion.draw(c, w.pick(), flow, 1920, tall, waves); r.set(0, 0, 1920, tall); }
+      else if (w.now == null) c.drawBitmap(waves, null, r, p);
+      else if (w.pick() == 2) motion.sea(c, 3, 1920, tall, fade); // the same water, standing still
+      if (less) { low.endRecording(); c = full; }
+      }
+      if (less) { c.save(); c.scale(1.5f, 1.5f); c.drawRenderNode(low); c.restore(); }
+      Canvas under = c; boolean keep = alive && screen != LOCK && !moving && c.isHardwareAccelerated();
+      if (keep && !same) { still.setPosition(0, 0, getWidth(), getHeight()); c = still.beginRecording(); c.scale(u, u); }
+      if (!keep || !same) {
       if (screen == LOCK) drawLock(c); else if (screen == LIBRARY) drawLibrary(c); else drawHome(c);
       if (menu != null) drawMenu(c);
       if (panel) drawPanel(c);
       if (faces != null) drawFaces(c);
       if (about) drawAbout(c);
       if (noteTitle != null && screen != LOCK) drawNotice(c);
-      c.restore();
-      if (moving) postInvalidateOnAnimation();
+      }
+      if (keep) { if (!same) still.endRecording(); c = under; c.restore(); c.drawRenderNode(still); } else { still.discardDisplayList(); c.restore(); }
+      if (moving) postInvalidateOnAnimation(); else if (alive && screen != LOCK) postDelayed(tick, 40); // the welcome screen keeps its own time
     }
 
     private String clock() { return android.text.format.DateFormat.getTimeFormat(getContext()).format(new Date()); }
@@ -860,21 +1126,23 @@ public class Home extends Activity {
       float now = (SystemClock.uptimeMillis() - wokeAt) / 1000f;
       float in = ease(now / 0.7f), late = ease((now - 0.25f) / 0.7f);
 
+      boolean warm = locks.pick() == Walls.GOLD || locks.pick() == 2 || locks.pick() == Walls.OWN; // the clock takes the picture's side
+      int tint = warm ? 0xE9CFA6 : 0xB9CBFF, halo = warm ? 0xFFE9C8 : 0xDCE6FF;
       String t = clock();
       p.setShader(null); p.setTypeface(thin); p.setTextSize(230); p.setTextAlign(Paint.Align.CENTER); p.setLetterSpacing(-0.03f);
       p.setColor(0xFFFFFFFF);
-      p.setShader(new LinearGradient(0, 170, 0, 350, 0xFFFFFFFF, 0xFFE9CFA6, Shader.TileMode.CLAMP));
+      p.setShader(new LinearGradient(0, 170, 0, 350, 0xFFFFFFFF, 0xFF000000 | tint, Shader.TileMode.CLAMP));
       p.setAlpha(Math.round(255 * in));
       c.drawText(t, 960, 345 + 26 * (1 - in), p);
       p.setShader(null); p.setLetterSpacing(0.16f); p.setTypeface(medium); p.setTextSize(27);
-      String day = new java.text.SimpleDateFormat(say("EEEE  ·  d 'tháng' M", "EEEE  ·  d MMMM"), Zh.isZh() ? Locale.CHINA : vi() ? new Locale("vi") : Locale.ENGLISH).format(new Date()).toUpperCase(Locale.ROOT);
+      String day = new java.text.SimpleDateFormat(vi() ? "EEEE  ·  d 'tháng' M" : Words.other() ? android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMMM") : "EEEE  ·  d MMMM", vi() || Words.other() ? Locale.getDefault() : Locale.ENGLISH).format(new Date()).toUpperCase(Locale.ROOT);
       float half = p.measureText(day) / 2, y = 430 + 26 * (1 - late);
-      p.setColor(0xFFF1E4D0); p.setAlpha(Math.round(225 * late));
+      p.setColor(0xFF000000 | halo); p.setAlpha(Math.round(225 * late));
       c.drawText(day, 960, y, p);
       p.setLetterSpacing(0);
       for (int i = -1; i < 2; i += 2) { // a hairline on each side, fading outwards
         float x0 = 960 + i * (half + 30), x1 = x0 + i * 150 * late;
-        p.setShader(new LinearGradient(x0, 0, x1 + i, 0, 0xB3E9CFA6, 0x00E9CFA6, Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(x0, 0, x1 + i, 0, 0xB3000000 | tint, tint, Shader.TileMode.CLAMP));
         c.drawRect(Math.min(x0, x1), y - 11, Math.max(x0, x1), y - 9, p);
       }
       p.setShader(null);
@@ -892,21 +1160,28 @@ public class Home extends Activity {
         c.drawCircle(x, y, 78 + 120 * out, p);
       }
       p.setStyle(Paint.Style.FILL);
-      p.setShader(new RadialGradient(x, y, 190, 0x66FFE9C8, 0x00FFE9C8, Shader.TileMode.CLAMP));
+      p.setShader(new RadialGradient(x, y, 190, 0x66000000 | halo, halo, Shader.TileMode.CLAMP));
       p.setAlpha(Math.round((90 + 165 * Math.min(1, beat)) * late));
       c.drawCircle(x, y, 190, p);
       p.setShader(null);
       c.save(); c.scale(grow, grow, x, y);
       p.setColor(0xFFFFFFFF); p.setAlpha(Math.round(255 * late));
       p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(7); c.drawCircle(x, y, 76, p);
-      p.setStyle(Paint.Style.FILL); c.drawCircle(x, y, 57, p);
-      r.set(x - 40, y - 31, x + 40, y + 31); // the logo is white: painted dark on the white disc
-      p.setColorFilter(new PorterDuffColorFilter(0xFF14151C, PorterDuff.Mode.SRC_IN));
-      c.drawBitmap(logo, null, r, p);
-      p.setColorFilter(null);
+      p.setStyle(Paint.Style.FILL);
+      int alpha = c.saveLayerAlpha(x - 60, y - 60, x + 60, y + 60, Math.round(255 * late));
+      if (ownBadge != null) { r.set(x - 57, y - 57, x + 57, y + 57); picture(c, ownBadge, 57); } else Badge.draw(c, badge == Badge.OWN ? 0 : badge, x, y, logo);
+      c.restoreToCount(alpha);
       c.restore();
       p.setAlpha(255);
-      text(c, say("Nhấn nút bất kỳ để bắt đầu", "Press any button to start"), x, 890, 30, Typeface.DEFAULT, Math.round(200 * late) << 24 | 0xFFFFFF, Paint.Align.CENTER);
+      if (trying != 0) {
+        useBox.set(590, 858, 940, 930); otherBox.set(980, 858, 1330, 930);
+        p.setColor(0xE6FFFFFF); c.drawRoundRect(useBox, 36, 36, p); p.setColor(0x40FFFFFF); c.drawRoundRect(otherBox, 36, 36, p);
+        fit(c, "✕  " + say("Dùng", "Use this"), useBox.centerX(), 904, 28, medium, 0xFF14151C, Paint.Align.CENTER, 310);
+        fit(c, "○  " + say("Chọn cái khác", "Back"), otherBox.centerX(), 904, 28, medium, 0xFFFFFFFF, Paint.Align.CENTER, 310);
+        int at = tried();
+        String n = trying == BADGE ? at == Badge.OWN ? say("Trong máy", "On device") : Badge.name(at) : at == Walls.LOCK.length ? say("Trong máy", "On device") : wallName(Walls.LOCK[at]);
+        text(c, "‹   " + n + "   ›", x, 990, 28, Typeface.DEFAULT, 0xCCFFFFFF, Paint.Align.CENTER);
+      } else text(c, say("Nhấn nút bất kỳ để bắt đầu", "Press any button to start"), x, 890, 30, Typeface.DEFAULT, Math.round(200 * late) << 24 | 0xFFFFFF, Paint.Align.CENTER);
       if (now < LIVELY) postInvalidateOnAnimation(); // then still, should the screen be kept on
     }
     private float ease(float k) { k = 1 - Math.max(0, Math.min(1, k)); return 1 - k * k * k; }
@@ -919,12 +1194,14 @@ public class Home extends Activity {
       App a = current();
       short_(c, a == null ? say("Thư viện", "Library") : a.name, LEFT + BIG + 24, TOP + BIG - 13, 30, 0xFFFFFFFF, 900, Paint.Align.LEFT);
       text(c, a == null ? say("Thư viện", "Library") : a.name, LEFT, tall - 366, 56, light, 0xFFFFFFFF, Paint.Align.LEFT);
-      if (a == null) { text(c, say("Tất cả app trên máy. Chọn app nào hiện ở màn chính tại đây.", "Every app on the Portal. Choose here which ones the home screen shows."), LEFT, tall - 304, 30, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.LEFT); return; }
+      if (a == null) { fit(c, say("Tất cả app trên máy. Chọn app nào hiện ở màn chính tại đây.", "Every app on the Portal. Choose here which ones the home screen shows."), LEFT, tall - 304, 30, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.LEFT, 1740); return; }
+      String time = played.of(a.cn.flattenToString());
+      if (time != null) text(c, (a.place == MEDIA ? say("Đã dùng ", "Used ") : say("Đã chơi ", "Played ")) + time, LEFT, tall - 304, 30, Typeface.DEFAULT, 0xB3FFFFFF, Paint.Align.LEFT);
       openBox.set(LEFT, tall - 260, LEFT + 330, tall - 188);
       moreBox.set(LEFT + 348, tall - 260, LEFT + 420, tall - 188);
       p.setColor(0x2EFFFFFF);
       c.drawRoundRect(openBox, 36, 36, p); c.drawRoundRect(moreBox, 36, 36, p);
-      text(c, say("Mở", "Open"), openBox.centerX(), openBox.centerY() + 10, 29, medium, 0xFFFFFFFF, Paint.Align.CENTER);
+      fit(c, say("Mở", "Open"), openBox.centerX(), openBox.centerY() + 10, 29, medium, 0xFFFFFFFF, Paint.Align.CENTER, openBox.width() - 40);
       for (int i = -1; i < 2; i++) c.drawCircle(moreBox.centerX() + i * 10, moreBox.centerY(), 3, p);
       if (zone == HUB) { r.set(hubSel == 0 ? openBox : moreBox); ring(c, 36); }
     }
@@ -936,9 +1213,7 @@ public class Home extends Activity {
       if (i < row.size()) {
         picture(c, row.get(i).tile, round);
         if (row.get(i).pin != Long.MAX_VALUE) { // a pin in the corner
-          float x = l + s - 22, y = TOP + 20;
-          p.setColor(0xB3101425); c.drawCircle(x, y + 3, 15, p);
-          p.setColor(0xFFFFFFFF); c.drawCircle(x, y - 1, 6, p); c.drawRect(x - 1.5f, y, x + 1.5f, y + 13, p);
+          float k = Math.max(.68f, s / BIG); Signs.pinned(c, p, l + s - 25 * k, TOP + 25 * k, k); // smaller on a small one
         }
       }
       else { // the library: six squares
@@ -1014,31 +1289,53 @@ public class Home extends Activity {
         float x = GX + i % COLS * GW, y = GY + i / COLS * GH - scroll;
         if (y > tall || y + GH < 170) continue;
         r.set(x, y, x + GS, y + GS); picture(c, a.tile, 30);
+        if (a.place == AWAY) { p.setColor(0xA6000000); c.drawRoundRect(r, 30, 30, p); }
         if (i == libSel) { r.set(x, y, x + GS, y + GS); ring(c, 30); }
         short_(c, a.name, x + 2, y + GS + 42, 28, i == libSel ? 0xFFFFFFFF : 0xB3FFFFFF, GS - 34, Paint.Align.LEFT);
-        if (a.place != HIDDEN) { // a small house: on the home screen
+        if (a.place >= 0) { // a small house: on the home screen
           p.setColor(0xCCFFFFFF); float hx = x + GS - 14, hy = y + GS + 33;
           path.rewind(); path.moveTo(hx - 13, hy); path.lineTo(hx, hy - 12); path.lineTo(hx + 13, hy); path.lineTo(hx + 8, hy); path.lineTo(hx + 8, hy + 11); path.lineTo(hx - 8, hy + 11); path.lineTo(hx - 8, hy); path.close();
           c.drawPath(path, p);
         }
       }
       c.restore();
-      text(c, say("‹  Thư viện", "‹  Library"), GX - 4, 92, 46, light, 0xFFFFFFFF, Paint.Align.LEFT);
-      text(c, all.size() + say(" app. Giữ vào app hoặc bấm Options để chọn nơi hiện. Hình ngôi nhà: đang hiện ở màn chính.", " apps. Hold an app or press Options to choose where it shows. A house: on the home screen."), GX, 144, 27, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.LEFT);
+      if (gone > 0) {
+        p.setColor(showGone ? 0xFF3B82F6 : 0x26FFFFFF); c.drawRoundRect(goneBox, 30, 30, p);
+        fit(c, "△  " + say("App đang ẩn", "Hidden apps") + ": " + gone, goneBox.centerX(), goneBox.centerY() + 9, 25, medium, 0xFFFFFFFF, Paint.Align.CENTER, goneBox.width() - 40);
+      }
+      text(c, "‹  " + say("Thư viện", "Library"), GX - 4, 92, 46, light, 0xFFFFFFFF, Paint.Align.LEFT);
+      fit(c, all.size() + say(" app. Giữ vào app hoặc bấm Options để chọn nơi hiện. Hình ngôi nhà: đang hiện ở màn chính.", " apps. Hold an app or press Options to choose where it shows. A house: on the home screen."), GX, 144, 27, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.LEFT, 1740);
       text(c, clock(), 1838, 74, 37, light, 0xFFFFFFFF, Paint.Align.RIGHT);
     }
 
     private void drawMenu(Canvas c) {
       p.setColor(0x99000000); c.drawRect(0, 0, 1920, tall, p);
-      float half = 6 * 44;
-      r.set(620, tall / 2 - half - 70, 1300, tall / 2 + half + 62); p.setColor(0xF21F2230); c.drawRoundRect(r, 28, 28, p);
-      short_(c, menu.name, 680, tall / 2 - half + 4, 36, 0xFFFFFFFF, 560, Paint.Align.LEFT);
-      String[] t = items();
-      for (int i = 0; i < t.length; i++) {
+      float top = tall / 2 - menuTall() / 2;
+      r.set(570, top, 1350, top + menuTall()); p.setColor(0xF51D2030); c.drawRoundRect(r, 34, 34, p);
+      r.set(600, top + 28, 690, top + 118); picture(c, menu.tile, 20);
+      String time = played.of(menu.cn.flattenToString());
+      fit(c, menu.name, 714, top + (time == null ? 85 : 66), 35, medium, 0xFFFFFFFF, Paint.Align.LEFT, 600);
+      if (time != null) text(c, (menu.place == MEDIA ? say("Đã dùng ", "Used ") : say("Đã chơi ", "Played ")) + time, 714, top + 103, 23, Typeface.DEFAULT, 0x99FFFFFF, Paint.Align.LEFT);
+      p.setColor(0x1CFFFFFF); { float y = top + (screen == LIBRARY ? 265 : 302); c.drawRect(600, y, 1320, y + 2, p); }
+      int[] signs = {Signs.PIN, Signs.EYE, 0, Quick.WALL, Signs.PEN, Signs.INFO};
+      for (int i = 0; i < rows().length; i++) {
+        int row = rows()[i];
         menuBox(i);
         float y = r.centerY();
-        if (i == menuSel) { r.inset(6, 6); p.setColor(0x24FFFFFF); c.drawRoundRect(r, 16, 16, p); ring(c, 16); }
-        text(c, t[i], 680, y + 11, 31, Typeface.DEFAULT, 0xFFFFFFFF, Paint.Align.LEFT);
+        if (row == WHERE) {
+          text(c, item(row), 618, r.top - 14, 23, Typeface.DEFAULT, 0x99FFFFFF, Paint.Align.LEFT);
+          p.setColor(0x1AFFFFFF); c.drawRoundRect(r, 34, 34, p);
+          if (i == menuSel) ring(c, 34);
+          for (int n = 0; n < 4; n++) {
+            whereBox(n); boolean on = n == placeAt();
+            if (on) { p.setColor(0xFFFFFFFF); c.drawRoundRect(r, 28, 28, p); }
+            fit(c, placeName(n), r.centerX(), r.centerY() + 8, 23, on ? medium : Typeface.DEFAULT, on ? 0xFF14151C : 0xCCFFFFFF, Paint.Align.CENTER, r.width() - 20);
+          }
+          continue;
+        }
+        if (i == menuSel) { p.setColor(0x24FFFFFF); c.drawRoundRect(r, 37, 37, p); ring(c, 37); }
+        Signs.draw(c, p, signs[row], 632, y, 33);
+        fit(c, item(row), 674, y + 10, 29, Typeface.DEFAULT, 0xFFFFFFFF, Paint.Align.LEFT, 620);
       }
     }
 
@@ -1061,25 +1358,6 @@ public class Home extends Activity {
         c.drawPath(w, q);
       }
       specks(c, new Random(5), 70, 3, 0, 1080, 150);
-      return b;
-    }
-    /** The welcome screen's warm lights along the bottom. */
-    private Bitmap dust() {
-      Bitmap b = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888); // soft lights: half size is enough
-      Canvas c = new Canvas(b);
-      c.scale(0.5f, 0.5f);
-      Paint q = new Paint();
-      q.setShader(new LinearGradient(0, 0, 620, 700, 0x5CE8D2C0, 0, Shader.TileMode.CLAMP));
-      c.drawPaint(q);
-      specks(c, new Random(11), 60, 3, 0, 1080, 170);
-      Random g = new Random(3);
-      q = new Paint(Paint.ANTI_ALIAS_FLAG);
-      for (int i = 0; i < 90; i++) {
-        float x = g.nextFloat() * 1920, y = 1080 - (float) Math.abs(g.nextGaussian()) * 170 - 20, s = 3 + g.nextFloat() * g.nextFloat() * 17;
-        int col = Color.HSVToColor(40 + g.nextInt(150), new float[] {28 + g.nextFloat() * 14, 0.45f, 1});
-        q.setShader(new RadialGradient(x, y, s, new int[] {col, col, col & 0xFFFFFF}, new float[] {0, 0.6f, 1}, Shader.TileMode.CLAMP));
-        c.drawCircle(x, y, s, q);
-      }
       return b;
     }
     private void specks(Canvas c, Random g, int n, float big, float from, float to, int most) {

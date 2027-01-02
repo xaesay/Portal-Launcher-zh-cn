@@ -1,5 +1,5 @@
-<!-- Modified by 秀一同学 on 2027-01-01: Simplified Chinese fork, version 1.3-zh (versionCode 12). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kyozx.portalhome" android:versionCode="12" android:versionName="1.3-zh">
+<!-- Modified by 秀一同学 on 2027-01-02: Simplified Chinese fork of Portal Launcher 1.4.1 (with Pinyin keyboard), version 1.4.1-zh (versionCode 13). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kyozx.portalhome" android:versionCode="13" android:versionName="1.4.1-zh">
   <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.WRITE_SETTINGS"/> <!-- brightness, only once the player allows it -->
@@ -7,6 +7,7 @@
   <uses-permission android:name="android.permission.INTERNET"/> <!-- only when "Check for updates" is pressed -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
   <queries>
+    <package android:name="com.playstation.qlite.qmaster"/>
     <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     <!-- to know which of these screens this system has -->
     <intent><action android:name="android.settings.SETTINGS"/></intent>
@@ -15,8 +16,10 @@
     <intent><action android:name="android.settings.INPUT_METHOD_SETTINGS"/></intent>
     <intent><action android:name="android.settings.action.MANAGE_WRITE_SETTINGS"/><data android:scheme="package"/></intent>
     <intent><action android:name="android.app.action.ADD_DEVICE_ADMIN"/></intent>
+    <intent><action android:name="android.service.wallpaper.CHANGE_LIVE_WALLPAPER"/></intent>
+    <intent><action android:name="android.service.wallpaper.WallpaperService"/></intent>
   </queries>
-  <application android:label="@string/app" android:icon="@drawable/icon" android:allowBackup="false"
+  <application android:localeConfig="@xml/languages" android:label="@string/app" android:icon="@drawable/icon" android:allowBackup="false"
       android:theme="@android:style/Theme.Material.NoActionBar">
     <activity android:name=".Home" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true"
         android:resumeWhilePausing="true" android:screenOrientation="sensorLandscape"

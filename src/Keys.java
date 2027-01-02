@@ -51,6 +51,7 @@ public final class Keys extends InputMethodService {
 
   @Override public void onCreate() {
     super.onCreate();
+    Words.load(this);
     kept = getSharedPreferences("keys", 0);
     flip = kept.getInt("flip", 0); size = Math.min(kept.getInt("size", 0), SIZES.length - 1);
     String saved = kept.getString("ime", null);
@@ -101,10 +102,11 @@ public final class Keys extends InputMethodService {
     boolean text = kind == InputType.TYPE_CLASS_TEXT;
     boolean secret = text && (var == InputType.TYPE_TEXT_VARIATION_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
         || kind == InputType.TYPE_CLASS_NUMBER && var == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
-    plain = !text || secret || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS;
+    plain = !text || secret || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS || var == InputType.TYPE_TEXT_VARIATION_URI;
     many = text && (e.inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0;
     action = e.imeOptions & EditorInfo.IME_MASK_ACTION; // the Enter key is its own here, so R2 is always what the box is for
     selStart = e.initialSelStart; selEnd = e.initialSelEnd;
+    Words.load(this);
     clearCands(); raw.setLength(0); menu = false; if (!restarting || shift == 1) shift = 0;
     if (mode == ZH && !plain) Pinyin.preload(this);
     if (!restarting) { eaten.clear(); both = false; page = ABC; row = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE ? 0 : 2; col = 5; anchor = -1; }
@@ -336,7 +338,7 @@ public final class Keys extends InputMethodService {
     return null;
   }
 
-  private String modeName() { return mode == ZH ? "中文拼音" : mode == VI ? "Tiếng Việt (Telex)" : "English"; }
+  private String modeName() { return mode == ZH ? "中文拼音" : mode == VI ? "Tiếng Việt (Telex)" : Words.other() ? "ABC" : "English"; }
   private String[] lines() {
     return new String[] {say("Ngôn ngữ gõ: ", "Typing: ") + modeName(),
         say("Cỡ bàn phím: ", "Size: ") + (size == 0 ? say("thường", "normal") : size == 1 ? say("to", "large") : say("rất to", "largest")), say("Tiếng phím: ", "Key sounds: ") + on(feel.sound), say("Rung nhẹ: ", "Vibration: ") + on(feel.touch),
@@ -357,7 +359,7 @@ public final class Keys extends InputMethodService {
     board.invalidate();
   }
   private static String on(boolean b) { return b ? say("bật", "on") : say("tắt", "off"); }
-  private static String say(String vi, String en) { return Zh.say(vi, en); }
+  private static String say(String vi, String en) { return Words.say(vi, en); }
 
   // ---- the controller
 
@@ -471,7 +473,7 @@ public final class Keys extends InputMethodService {
       fill(c, 0, 0, W, 61, 0xFF202127);
       fill(c, 0, 325, W, H, 0xFF26272D);
       fill(c, 233, 325, 579, 380, 0xFF33343B);
-      text(c, mode == ZH && !plain ? "拼音" : mode == VI && !plain ? "Tiếng Việt" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
+      text(c, mode == ZH && !plain ? "拼音" : mode == VI && !plain ? "Tiếng Việt" : Words.other() ? "ABC" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
       if (mode == ZH && !plain) drawCands(c);
       p.setColor(0xFF14151A); p.setStrokeWidth(1.5f); c.drawLine(0, 380, W, 380, p);
       for (int y = 0; y < rows.size(); y++) for (int x = 0; x < rows.get(y).size(); x++) {

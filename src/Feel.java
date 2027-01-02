@@ -37,6 +37,7 @@ final class Feel {
   void set(boolean s, boolean t) { sound = s; touch = t; kept.edit().putBoolean("sound", s).putBoolean("touch", t).apply(); }
 
   void play(int what) {
+    if (one.isShutdown()) return; // asked by something that was still waiting when its screen was made anew
     one.execute(() -> {
       try {
         AudioTrack t = tracks[what];

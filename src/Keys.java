@@ -17,7 +17,7 @@ import java.util.*;
 /** The console's keyboard for the Portal: every key by the controller, by its own button where it has one, or by touch. */
 public final class Keys extends InputMethodService {
   private static final int ABC = 0, SIGNS = 1, ACCENTS = 2, FACES = 3;
-  private static final int EN = 0, ZH = 1, VI = 2; // letters typed as they are, as Chinese pinyin, or the Vietnamese Telex way
+  private static final int EN = 0, ZH = 1; // letters typed as they are, or as Chinese pinyin
   private static final String[][] PAGES = {
       {"1234567890@", "qwertyuiop#", "asdfghjkl'/", "zxcvbnm,.?!"},
       {"1234567890@", "!?#$%&*()-_", "+=/\\|<>[]{}", "~`^\"':;,.€£"},
@@ -35,7 +35,7 @@ public final class Keys extends InputMethodService {
 
   private final Handler hand = new Handler(Looper.getMainLooper());
   private final Set<Integer> eaten = new HashSet<>();
-  private final StringBuilder raw = new StringBuilder(); // the letters of the word being typed (Telex) or of the pinyin being chosen
+  private final StringBuilder raw = new StringBuilder(); // the letters of the pinyin being chosen
   private List<String> cands = Collections.emptyList(); // pinyin candidates for raw, the chosen one at candAt
   private int candUse, candAt, candStart; // letters of raw a candidate takes; chosen one; first one in the row
   private List<RectF> candBoxes = new ArrayList<>(); // where each shown candidate sits, for the finger
@@ -55,9 +55,8 @@ public final class Keys extends InputMethodService {
     kept = getSharedPreferences("keys", 0);
     flip = kept.getInt("flip", 0); size = Math.min(kept.getInt("size", 0), SIZES.length - 1);
     String saved = kept.getString("ime", null);
-    if (saved != null) mode = saved.equals("zh") ? ZH : saved.equals("vi") ? VI : EN;
-    else if (kept.contains("telex")) mode = kept.getBoolean("telex", false) ? VI : EN; // the older preference
-    else { String lang = Locale.getDefault().getLanguage(); mode = "vi".equals(lang) ? VI : "zh".equals(lang) ? ZH : EN; }
+    if (saved != null) mode = saved.equals("zh") ? ZH : EN; // an old "vi" preference falls back to English
+    else { String lang = Locale.getDefault().getLanguage(); mode = "zh".equals(lang) ? ZH : EN; }
     if (mode == ZH) Pinyin.preload(this);
     feel = new Feel(this);
   }
@@ -66,7 +65,7 @@ public final class Keys extends InputMethodService {
   private static int langMode(String lang) {
     if (lang == null) return -1;
     lang = lang.toLowerCase(Locale.ROOT);
-    return lang.startsWith("zh") ? ZH : lang.startsWith("vi") ? VI : lang.startsWith("en") ? EN : -1;
+    return lang.startsWith("zh") ? ZH : lang.startsWith("en") ? EN : -1;
   }
   private static String subLang(InputMethodSubtype s) {
     String tag = s.getLanguageTag();
@@ -81,7 +80,7 @@ public final class Keys extends InputMethodService {
     if (board != null) board.invalidate();
   }
   @Override public void onCurrentInputMethodSubtypeChanged(InputMethodSubtype subtype) { super.onCurrentInputMethodSubtypeChanged(subtype); useSubtype(subtype); }
-  private void remember() { kept.edit().putString("ime", mode == ZH ? "zh" : mode == VI ? "vi" : "en").apply(); }
+  private void remember() { kept.edit().putString("ime", mode == ZH ? "zh" : "en").apply(); }
   /** Tell Android which of the IME's languages is in use, so its keyboard list ticks the right one. */
   private void tellSubtype() {
     try {
@@ -262,8 +261,7 @@ public final class Keys extends InputMethodService {
     }
     if (shift > 0) s = show(new Key(0, 0, 0, 0, "=" + s, ""));
     if (shift == 1) shift = 0;
-    if (mode == VI && !plain && page != FACES && s.length() == 1 && Character.isLetter(s.charAt(0))) { raw.append(s); ic.setComposingText(Telex.word(raw.toString()), 1); }
-    else put(s);
+    put(s);
     board.invalidate();
   }
   private void put(String s) { InputConnection ic = getCurrentInputConnection(); if (ic == null) return; end(); ic.commitText(s, 1); }
@@ -272,17 +270,10 @@ public final class Keys extends InputMethodService {
   private void erase() {
     InputConnection ic = getCurrentInputConnection(); if (ic == null) return;
     if (raw.length() > 0) {
-      if (mode == ZH) {
-        raw.setLength(raw.length() - 1);
-        if (raw.length() == 0) { ic.setComposingText("", 1); ic.finishComposingText(); clearCands(); }
-        else { ic.setComposingText(raw.toString(), 1); seek(); }
-        board.invalidate(); return;
-      }
-      // One letter less of what is seen. ponytail: a mark typed after the last letter goes with it, take marks apart if players mind.
-      int want = Telex.word(raw.toString()).length() - 1;
-      do raw.setLength(raw.length() - 1); while (raw.length() > 0 && Telex.word(raw.toString()).length() > want);
-      ic.setComposingText(raw.length() == 0 ? "" : Telex.word(raw.toString()), 1);
-      return;
+      raw.setLength(raw.length() - 1);
+      if (raw.length() == 0) { ic.setComposingText("", 1); ic.finishComposingText(); clearCands(); }
+      else { ic.setComposingText(raw.toString(), 1); seek(); }
+      board.invalidate(); return;
     }
     if (selStart != selEnd) ic.commitText("", 1);
     else if (selStart == 0) feel.play(Feel.END);
@@ -338,7 +329,7 @@ public final class Keys extends InputMethodService {
     return null;
   }
 
-  private String modeName() { return mode == ZH ? "中文拼音" : mode == VI ? "Tiếng Việt (Telex)" : Words.other() ? "ABC" : "English"; }
+  private String modeName() { return mode == ZH ? "中文拼音" : Words.other() ? "ABC" : "English"; }
   private String[] lines() {
     return new String[] {say("Ngôn ngữ gõ: ", "Typing: ") + modeName(),
         say("Cỡ bàn phím: ", "Size: ") + (size == 0 ? say("thường", "normal") : size == 1 ? say("to", "large") : say("rất to", "largest")), say("Tiếng phím: ", "Key sounds: ") + on(feel.sound), say("Rung nhẹ: ", "Vibration: ") + on(feel.touch),
@@ -348,7 +339,7 @@ public final class Keys extends InputMethodService {
   private void choose() {
     feel.play(Feel.PRESS);
     switch (menuAt) {
-      case 0: end(); mode = (mode + 1) % 3; remember(); tellSubtype(); if (mode == ZH && !plain) Pinyin.preload(this); break; // English, then pinyin, then Telex
+      case 0: end(); mode = (mode + 1) % 2; remember(); tellSubtype(); if (mode == ZH && !plain) Pinyin.preload(this); break; // English, then pinyin
       case 1: size = (size + 1) % SIZES.length; kept.edit().putInt("size", size).apply(); board.requestLayout(); break;
       case 2: feel.set(!feel.sound, feel.touch); break;
       case 3: feel.set(feel.sound, !feel.touch); break;
@@ -473,7 +464,7 @@ public final class Keys extends InputMethodService {
       fill(c, 0, 0, W, 61, 0xFF202127);
       fill(c, 0, 325, W, H, 0xFF26272D);
       fill(c, 233, 325, 579, 380, 0xFF33343B);
-      text(c, mode == ZH && !plain ? "拼音" : mode == VI && !plain ? "Tiếng Việt" : Words.other() ? "ABC" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
+      text(c, mode == ZH && !plain ? "拼音" : Words.other() ? "ABC" : "English", W - 20, 40, 22, light, 0x80FFFFFF, Paint.Align.RIGHT);
       if (mode == ZH && !plain) drawCands(c);
       p.setColor(0xFF14151A); p.setStrokeWidth(1.5f); c.drawLine(0, 380, W, 380, p);
       for (int y = 0; y < rows.size(); y++) for (int x = 0; x < rows.get(y).size(); x++) {

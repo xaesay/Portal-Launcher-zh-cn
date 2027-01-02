@@ -180,7 +180,6 @@ public class Home extends Activity {
     if (version == null) try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { version = "0"; }
     return version;
   }
-  static final String PAGE = "https://github.com/kyozxx/Portal-Launcher";
   static final String FORK = "https://github.com/xaesay/Portal-Launcher-zh-cn"; // this Simplified Chinese fork
   private void keepAvatar(Bitmap b) throws java.io.IOException {
     try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "avatar.png"))) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
@@ -807,7 +806,7 @@ public class Home extends Activity {
       }
     }
 
-    private Bitmap code; // the way to the Discord for a phone's camera, read when first shown
+    private Bitmap code; // the way to the PSPortal chat group for a phone's camera, read when first shown
     private void drawAbout(Canvas c) {
       boolean z = Zh.isZh(); // Simplified Chinese: five buttons, the fork's repository is listed too
       p.setColor(0x99000000); c.drawRect(0, 0, 1920, tall, p);
@@ -827,13 +826,13 @@ public class Home extends Activity {
         android.text.StaticLayout t = android.text.StaticLayout.Builder.obtain(one, 0, one.length(), q, 630).setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END).build();
         c.save(); c.translate(430, y); t.draw(c); c.restore(); y += t.getHeight() + 8;
       }
-      if (code == null) { BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false; code = BitmapFactory.decodeResource(getResources(), R.drawable.discord, o); }
+      if (code == null) { BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false; code = BitmapFactory.decodeResource(getResources(), R.drawable.qq_group, o); }
       r.set(1135, top + 62, 1495, top + 422); p.setColor(0xFFFFFFFF); c.drawRoundRect(r, 26, 26, p);
       r.inset(12, 12); p.setFilterBitmap(false); c.drawBitmap(code, null, r, p); p.setFilterBitmap(true);
-      text(c, "Q-HEN Discord", 1315, top + 478, 31, medium, 0xFFFFFFFF, Paint.Align.CENTER);
+      text(c, "PSPortal交流群", 1315, top + 478, 31, medium, 0xFFFFFFFF, Paint.Align.CENTER);
       fit(c, say("Quét bằng điện thoại để hỏi, góp ý", "Scan with your phone for help and ideas"), 1315, top + 518, 22, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.CENTER, 400);
     }
-    // Update and the daily look over the whole width, GitHub and Discord side by side below; the Chinese page lists the fork's repository under them.
+    // Update and the daily look over the whole width, Quark and Baidu net disks side by side below; the Chinese page lists the fork's repository under them.
     private int aboutButtons() { return Zh.isZh() ? 5 : 4; }
     private void aboutBox(int i) {
       if (Zh.isZh()) { float zt = tall / 2 - 368 + 138 + i * 80; r.set(430, zt, 1060, zt + 72); return; }
@@ -842,12 +841,13 @@ public class Home extends Activity {
     private String aboutText(int i) {
       if (i == 0) return updater.label;
       if (i == 1) return say("Tự kiểm tra mỗi ngày: ", "Check once a day: ") + (updater.daily() ? say("Bật", "On") : say("Tắt", "Off"));
-      if (i == 2) return "GitHub";
-      if (i == 3) return "Discord";
+      if (i == 2) return "夸克网盘";
+      if (i == 3) return "百度网盘";
       return FORK.substring(8);
     }
-    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(i == 2 ? PAGE : i == 3 ? DISCORD : FORK); changed(); }
-    private static final String DISCORD = "https://discord.gg/QpqUGymtwa";
+    private void aboutPress(int i) { feel.play(Feel.PRESS); aboutSel = i; if (i == 0) updater.press(); else if (i == 1) updater.daily(!updater.daily()); else openPage(i == 2 ? QUARK : i == 3 ? BAIDU : FORK); changed(); }
+    private static final String QUARK = "https://pan.quark.cn/s/d1d160eed6ac";
+    private static final String BAIDU = "https://pan.baidu.com/s/1CWB2uJsHAnFAsZUvrWjt1Q?pwd=k46i";
     private void openPage(String page) {
       try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
       catch (ActivityNotFoundException e) { Toast.makeText(Home.this, page, Toast.LENGTH_LONG).show(); }

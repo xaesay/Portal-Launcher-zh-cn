@@ -149,8 +149,6 @@ export ANDROID_HOME=/path/to/android-sdk JAVA_HOME=/path/to/jdk
 
 - [Q-HEN](https://github.com/TheOfficialFloW/Q-HEN)，作者 Andy Nguyen（TheOfficialFloW），让 Portal 运行 Android 成为可能。Portal Launcher 是独立项目，不包含它的代码。
 - Portal Launcher 原作者：[Kyozx](https://github.com/kyozxx)。
-- 巴西葡萄牙语翻译：[juliosflores](https://github.com/juliosflores)。
-- 简体中文版（本仓库）：秀一同学。
 
 ## 简体中文版（第三方分支）
 
@@ -162,10 +160,10 @@ export ANDROID_HOME=/path/to/android-sdk JAVA_HOME=/path/to/jdk
 
 - **界面中文化**：把上游 `res/raw/words.tsv` 的 `zh` 列整体替换为人工简体中文译文（122 条全部覆盖，含 1.4 新增的动态背景、锁屏、解锁按钮、游玩时长、自定义图标名称、隐藏应用等文字）；应用名称与输入法标签在 `res/values-zh/strings.xml`。不改变上游的多语言机制，简体中文直接随设备语言生效。
 - **Portal 键盘支持中文拼音**：在 1.4.2 的键盘代码上保留并移植了拼音输入模式——输入字母出现候选字词；数字键 `1–9` 或触摸选候选，空格 / 完成键提交高亮候选，退格删拼音字母，`L1` / `R1` 翻页。词库含常用词组并按字词频率排序；键盘菜单的「输入方式」与安卓输入法语言列表的「中文（拼音）/ English」两个子类型双向同步；用不上的越南语 Telex 输入模式及其输入法子类型已移除。
-- **关于页**：上游的 GitHub 与 Discord 按钮替换为 **夸克网盘**（`https://pan.quark.cn/s/d1d160eed6ac`）与 **百度网盘**（`https://pan.baidu.com/s/1CWB2uJsHAnFAsZUvrWjt1Q?pwd=k46i`），右侧二维码换成 **PSPortal 交流群**（QQ 群，扫码链接 `https://qm.qq.com/q/91tlHc8CFW`）并标注「PSPortal交流群」。简体中文界面下为 5 个按钮（检查更新、每天自动检查、夸克网盘、百度网盘、本分支仓库），署名增加「中文化：秀一同学」；其他语言为 4 个按钮布局。
 - **应用内更新**：检查更新改为读取本仓库 Releases 最新发布页（`github.com/xaesay/Portal-Launcher-zh-cn/releases/latest` 的重定向得到 tag，再按 `Portal-Launcher-<版本>-zh.apk` 构造下载地址），不依赖 `api.github.com`（避免匿名 API 限流 60 次/小时被共享出口耗尽）；版本号比较支持 `1.4.2-zh` 这类后缀；「每天自动检查」默认关闭（可手动开启）。
+- **流畅度优化**：修复「游玩时长」在主屏每次重绘都重新格式化的问题，改为按应用缓存、时长变化时才更新；保留动态背景的同时把背景重绘降到约 15 帧/秒，左右滑动或拖动应用行时背景暂停、停稳后继续，飘动星点由 46 颗减至 32 颗，降低动态背景下的卡顿与耗电。
 - 版本号：`1.4.2-zh`（`versionCode 14`，上游 1.4.2 为 `versionCode 11`）。
-- 与上游同步方式：上游每次发版后把 `upstream/main` 合入 `zh-cn`，冲突集中在 `src/Home.java`（关于页布局）、`src/Keys.java`（拼音模式）、`res/raw/words.tsv`（`zh` 列）与 `README.md` / `docs/`。
+- 与上游同步方式：上游每次发版后把 `upstream/main` 合入 `zh-cn`，冲突集中在 `src/Home.java`（界面布局）、`src/Keys.java`（拼音模式）、`res/raw/words.tsv`（`zh` 列）与 `README.md` / `docs/`。
 
 ### 第三方数据与许可
 

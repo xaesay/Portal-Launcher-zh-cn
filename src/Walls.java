@@ -30,6 +30,7 @@ final class Walls {
   }
   int pick() { return pick; }
   private void show(int i) {
+    if (i < AUTO || i > VIOLET) i = first; // kept by a build that had more of them
     now = i == AUTO ? null : i == OWN ? BitmapFactory.decodeFile((fresh.exists() ? fresh : file).getPath()) : i == LIVE ? veil() : scene(i, 1280, 720, moves || i == 2 && Motion.SEA);
     pick = now == null ? AUTO : i;
     if (now == null && first != AUTO) show(first); // a picture that is gone: back to how it came

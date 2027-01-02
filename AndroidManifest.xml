@@ -1,5 +1,5 @@
-<!-- Modified by 秀一同学 on 2027-01-02: Simplified Chinese fork of Portal Launcher 1.4.1 (with Pinyin keyboard), version 1.4.1-zh (versionCode 13). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kyozx.portalhome" android:versionCode="13" android:versionName="1.4.1-zh">
+<!-- Modified by 秀一同学 on 2027-01-03: Simplified Chinese fork of Portal Launcher 1.4.2 (with Pinyin keyboard), version 1.4.2-zh (versionCode 14). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kyozx.portalhome" android:versionCode="14" android:versionName="1.4.2-zh">
   <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.WRITE_SETTINGS"/> <!-- brightness, only once the player allows it -->

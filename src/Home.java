@@ -63,12 +63,16 @@ public class Home extends Activity {
     if (charging && battery == 100 && !toldFull) { toldFull = true; shelf.notice(say("Đã sạc đầy", "Fully charged"), say("Rút sạc được rồi", "You can unplug now")); }
   }
   private final LauncherApps.Callback changes = new LauncherApps.Callback() {
-    @Override public void onPackageRemoved(String p, UserHandle u) { load(); }
-    @Override public void onPackageAdded(String p, UserHandle u) { load(); }
-    @Override public void onPackageChanged(String p, UserHandle u) { load(); }
-    @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { load(); }
-    @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { load(); }
+    @Override public void onPackageRemoved(String p, UserHandle u) { changed(p); }
+    @Override public void onPackageAdded(String p, UserHandle u) { changed(p); }
+    @Override public void onPackageChanged(String p, UserHandle u) { changed(p); }
+    @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { changed(p); }
+    @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { changed(p); }
   };
+  private final Set<String> stale = new HashSet<>(); // apps that came, went or were updated since the last reading
+  private final Runnable reread = () -> { List<String> l = new ArrayList<>(stale); stale.clear(); read(l); };
+  /** An update is told in several parts, and a shop updates many apps in a row: those are read together, and only those. */
+  private void changed(String... p) { stale.addAll(Arrays.asList(p)); ui.removeCallbacks(reread); ui.postDelayed(reread, 500); }
 
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
@@ -94,7 +98,7 @@ public class Home extends Activity {
     load();
   }
 
-  @Override protected void onDestroy() { shelf.removeCallbacks(tell); ui.removeCallbacksAndMessages(null); if (dialog != null) dialog.dismiss(); launcher.unregisterCallback(changes); feel.close(); super.onDestroy(); }
+  @Override protected void onDestroy() { shelf.removeCallbacks(tell); ui.removeCallbacksAndMessages(null); if (dialog != null) dialog.dismiss(); launcher.unregisterCallback(changes); reader.shutdown(); feel.close(); super.onDestroy(); }
 
   @Override protected void onStart() {
     super.onStart();
@@ -252,12 +256,19 @@ public class Home extends Activity {
 
   @Override public void onBackPressed() { shelf.back(); }
 
-  /** Reads the apps off the main thread; only the newest reading is shown. */
-  private void load() {
-    final int mine = ++loads;
-    new Thread(() -> {
+  private final java.util.concurrent.ExecutorService reader = java.util.concurrent.Executors.newSingleThreadExecutor(); // one at a time, so the readings arrive in order
+  private void load() { read(null); }
+  /** Reads apps off the main thread. @param of the packages to read again, null for all */
+  private void read(List<String> of) {
+    if (reader.isShutdown()) return; // the screen is gone; the next one reads for itself
+    if (of == null) loads++;
+    final int mine = loads;
+    reader.execute(() -> {
+      List<LauncherActivityInfo> there = new ArrayList<>();
+      if (of == null) there = launcher.getActivityList(null, android.os.Process.myUserHandle());
+      else for (String p : of) there.addAll(launcher.getActivityList(p, android.os.Process.myUserHandle()));
       List<App> found = new ArrayList<>();
-      for (LauncherActivityInfo i : launcher.getActivityList(null, android.os.Process.myUserHandle())) {
+      for (LauncherActivityInfo i : there) {
         if (i.getComponentName().getPackageName().equals(getPackageName())) continue;
         App a = new App();
         a.cn = i.getComponentName();
@@ -272,13 +283,13 @@ public class Home extends Activity {
         found.add(a);
       }
       ui.post(() -> {
-        if (mine != loads) return;
-        apps.clear();
+        if (of == null && mine != loads) return; // a newer reading of all is on its way
+        if (of == null) apps.clear(); else apps.removeIf(a -> of.contains(a.cn.getPackageName()));
         apps.addAll(found);
-        if (shelf.menu != null) { App m = null; for (App x : found) if (x.cn.equals(shelf.menu.cn)) m = x; shelf.menu = m; } // gone with the app, should it be uninstalled
+        if (shelf.menu != null) { App m = null; for (App x : apps) if (x.cn.equals(shelf.menu.cn)) m = x; shelf.menu = m; } // gone with the app, should it be uninstalled
         sort();
       });
-    }).start();
+    });
   }
 
   private void sort() {
@@ -329,11 +340,20 @@ public class Home extends Activity {
     sort();
   }
 
+  /** Players that do not all tell Android what they are, by a piece of their package name. Kept narrow: "hbo" alone is in "dashboard", "iplayer" in "multiplayer". */
+  private static final java.util.regex.Pattern PLAYERS = java.util.regex.Pattern.compile("tube|photo|music|video|netflix|podcast"
+      + "|crunchyroll|amazon\\.(avod|mp3)|disney|\\.hbo|wbd\\.stream|hulu|happyon|peacock|cbs\\.app|appletv|tubitv|pluto\\.|roku\\.web|plexa|xbmc|stremio|jellyfin|emby|nuvio"
+      + "|viki\\.|iqiyi|qqlive|youku|bilibili|bstar|hotstar|graymatrix|sonyliv|\\.iplayer|channel4|britbox|com\\.mubi|curiositystream|com\\.sling|fubo|philo\\.|dazn|espn"
+      + "|globo|android\\.canal|francetv|movistarplus|viaplay|svtplay|\\.tving|pooq|coupang\\.mobile\\.play|frograms|\\.unext|abema|vidio|shahid|osn\\.go"
+      + "|twitch|kick\\.mobile|dailymotion|brouken\\.player|xyz\\.mpv|kmplayer|gomplayer"
+      + "|spotify|deezer|soundcloud|tidal|pandora\\.android|shazam|iheart|tunein|audible|audioplayer|foobar2000|neutroncode|anghami|gaana|jiobeats|mixcloud|bandcamp|castbox|pocketcasts"
+      + "|vieon|fptplay|\\.fplay|vtvgo|tv360|mytvb2c|zing\\.(mp3|tv)|\\.nct");
   /** Where an app sits until the player says: what came with Android only in the library, players and pictures under Đa phương tiện. */
   static int usual(ApplicationInfo a) {
     if ((a.flags & ApplicationInfo.FLAG_SYSTEM) != 0) return HIDDEN;
+    if (a.category == ApplicationInfo.CATEGORY_GAME) return GAMES;
     boolean media = a.category == ApplicationInfo.CATEGORY_VIDEO || a.category == ApplicationInfo.CATEGORY_AUDIO
-        || a.category == ApplicationInfo.CATEGORY_IMAGE || a.packageName.matches(".*(tube|photo|music|video|netflix).*");
+        || a.category == ApplicationInfo.CATEGORY_IMAGE || PLAYERS.matcher(a.packageName).find();
     return media ? MEDIA : GAMES;
   }
 
@@ -366,22 +386,48 @@ public class Home extends Activity {
   }
   static float hueOf(int color) { float[] h = new float[3]; Color.colorToHSV(color, h); return h[0]; }
 
-  /** The icon filling a square, as on the console: an adaptive icon without its mask, an old one on a dark tile. */
+  /** The icon filling a square, as on the console: an adaptive one without its mask, an old one by its shape. */
   static Bitmap tile(Drawable d) {
     int n = 256;
-    Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
-    Canvas c = new Canvas(b);
-    c.drawColor(0xFF1C1F2A);
+    Bitmap icon = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
     if (d instanceof AdaptiveIconDrawable) {
       int m = n / 4; // the layers are 108 units for the 72 that show
       for (Drawable l : new Drawable[] {((AdaptiveIconDrawable) d).getBackground(), ((AdaptiveIconDrawable) d).getForeground()})
-        if (l != null) { l.setBounds(-m, -m, n + m, n + m); l.draw(c); }
-    } else {
-      int m = n / 8;
-      d.setBounds(m, m, n - m, n - m);
-      d.draw(c);
+        if (l != null) { l.setBounds(-m, -m, n + m, n + m); l.draw(new Canvas(icon)); }
+      Drawable front = ((AdaptiveIconDrawable) d).getForeground(); Bitmap f = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+      if (front != null) front.draw(new Canvas(f));
+      int[] k = box(f); // a whole picture laid on a plain back, which showed as a frame around it: the picture alone
+      if (k[2] > n * .6f && k[2] < n && Math.abs(k[2] - k[3]) <= n / 20 && k[4] > k[2] * k[3] * .92f) icon = f;
+    } else { d.setBounds(0, 0, n, n); d.draw(new Canvas(icon)); }
+    int[] px = new int[n * n], in = box(icon); icon.getPixels(px, 0, n, 0, 0, n, n);
+    int l = in[0], t = in[1], w = in[2], h = in[3], solid = in[4];
+    if (solid > px.length * .99f) return icon;
+    Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888); Canvas c = new Canvas(b); Paint q = new Paint(Paint.FILTER_BITMAP_FLAG); Rect all = new Rect(0, 0, n, n);
+    if (solid < n) { c.drawColor(0xFF1C1F2A); c.drawBitmap(icon, null, all, q); return b; } // next to nothing in it
+    float part = solid / (float) (w * h); boolean even = Math.abs(w - h) <= n / 20;
+    Rect full = new Rect(l, t, l + w, t + h);
+    if (even && part > .92f) { // a square, its corners rounded or not: a larger one below it fills the corners with its own colours
+      c.drawBitmap(icon, full, new Rect(-n / 10, -n / 10, n + n / 10, n + n / 10), q); c.drawBitmap(icon, full, all, q); return b;
     }
+    int rim = even && part > .74f && part < .84f ? rim(px, n, l + w / 2f, t + h / 2f, w * .47f) : 0;
+    if (rim != 0) { c.drawColor(rim); c.drawBitmap(icon, full, all, q); return b; } // a round one of one colour: the tile takes that colour
+    float light = 0; for (int a : px) if (a >>> 24 > 200) light += Color.luminance(a);
+    c.drawColor(light / solid > .7f ? 0xFF1C1F2A : 0xFFFFFFFF); // any other shape, large, on what it can be seen against
+    float k = n * .74f / Math.max(w, h); c.drawBitmap(icon, full, new RectF((n - w * k) / 2, (n - h * k) / 2, (n + w * k) / 2, (n + h * k) / 2), q);
     return b;
+  }
+  /** Where the solid part of a picture lies: left, top, width, height, and how many points it has. */
+  private static int[] box(Bitmap b) {
+    int n = b.getWidth(), l = n, t = n, right = -1, low = -1, solid = 0; int[] px = new int[n * n]; b.getPixels(px, 0, n, 0, 0, n, n);
+    for (int i = 0; i < px.length; i++) if (px[i] >>> 24 > 200) { solid++; int x = i % n, y = i / n; l = Math.min(l, x); right = Math.max(right, x); t = Math.min(t, y); low = Math.max(low, y); }
+    return new int[] {l, t, right - l + 1, low - t + 1, solid};
+  }
+  /** The colour just inside a round icon's edge; 0 when it is not the same all around. */
+  private static int rim(int[] px, int n, float x, float y, float r) {
+    int[] sum = new int[3], at = new int[32];
+    for (int i = 0; i < 32; i++) { at[i] = px[(int) (y + r * Math.sin(i * Math.PI / 16)) * n + (int) (x + r * Math.cos(i * Math.PI / 16))]; for (int k = 0; k < 3; k++) sum[k] += at[i] >> 16 - 8 * k & 255; }
+    for (int a : at) for (int k = 0; k < 3; k++) if (Math.abs((a >> 16 - 8 * k & 255) - sum[k] / 32) > 24) return 0;
+    return Color.rgb(sum[0] / 32, sum[1] / 32, sum[2] / 32);
   }
 
   /** The icon's main colour, dark enough for white text; blue when the icon has none or many. */
@@ -430,7 +476,7 @@ public class Home extends Activity {
 
   /** Everything on the screen. Sizes are the console's, for a 1920-wide picture, scaled by u. */
   final class Shelf extends View {
-    static final float LEFT = 174, TOP = 126, SMALL = 106, BIG = 168, GAP = 8;             // the row
+    static final float LEFT = 174, TOP = 126, SMALL = 132, BIG = 208, GAP = 10;            // the row
     static final int COLS = 6; static final float GX = 120, GY = 230, GS = 236, GW = 288, GH = 322; // the library
     static final int LOCK = 0, HOME = 1, LIBRARY = 2;
     static final int BAR = 0, ROW = 1, HUB = 2;
@@ -660,7 +706,7 @@ public class Home extends Activity {
         if (barSel == 2) { panel(true); return; }
         feel.play(Feel.PRESS);
         if (barSel == 5) Sleep.now(Home.this); else if (barSel == 4) chooser(FACE); else settings(Settings.ACTION_SETTINGS);
-      } else if (a == null) { feel.play(Feel.OPEN); screen = LIBRARY; libSel = 0; scroll = 0; changed(); }
+      } else if (a == null) { feel.play(Feel.OPEN); screen = LIBRARY; libSel = 0; scroll = 0; taught(); changed(); }
       else if (zone == HUB && hubSel == 1) menu(a);
       else { feel.play(Feel.PRESS); open(a); }
     }
@@ -1207,7 +1253,7 @@ public class Home extends Activity {
     }
 
     private void drawTile(Canvas c, int i) {
-      float d = i - pos, s = size(d), l = left(d), round = 25;
+      float d = i - pos, s = size(d), l = left(d), round = 30;
       if (l > 1920 || l + s < 0) return;
       r.set(l, TOP, l + s, TOP + s);
       if (i < row.size()) {
@@ -1282,6 +1328,13 @@ public class Home extends Activity {
       text(c, battery + "%", x - 56, 72, 27, Typeface.DEFAULT, 0xFFFFFFFF, Paint.Align.RIGHT);
     }
 
+    private boolean teach; // the library says how it works the first five times
+    private void taught() {
+      SharedPreferences k = getSharedPreferences("keys", MODE_PRIVATE); int n = k.getInt("library", 0);
+      teach = n < 5; if (teach) k.edit().putInt("library", n + 1).apply();
+    }
+    /** Only the first sentence: how many apps. Thai has no full stop, there it is the first word. */
+    private String brief(String s) { String f = s.split("[.。।]")[0]; return f.length() < s.length() ? f : " " + s.trim().split(" ")[0]; }
     private void drawLibrary(Canvas c) {
       c.save(); c.clipRect(0, 170, 1920, tall);
       for (int i = 0; i < all.size(); i++) {
@@ -1304,7 +1357,8 @@ public class Home extends Activity {
         fit(c, "△  " + say("App đang ẩn", "Hidden apps") + ": " + gone, goneBox.centerX(), goneBox.centerY() + 9, 25, medium, 0xFFFFFFFF, Paint.Align.CENTER, goneBox.width() - 40);
       }
       text(c, "‹  " + say("Thư viện", "Library"), GX - 4, 92, 46, light, 0xFFFFFFFF, Paint.Align.LEFT);
-      fit(c, all.size() + say(" app. Giữ vào app hoặc bấm Options để chọn nơi hiện. Hình ngôi nhà: đang hiện ở màn chính.", " apps. Hold an app or press Options to choose where it shows. A house: on the home screen."), GX, 144, 27, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.LEFT, 1740);
+      String how = say(" app. Giữ vào app hoặc bấm Options để chọn nơi hiện. Hình ngôi nhà: đang hiện ở màn chính.", " apps. Hold an app or press Options to choose where it shows. A house: on the home screen.");
+      fit(c, all.size() + (teach ? how : brief(how)), GX, 144, 27, Typeface.DEFAULT, 0xA6FFFFFF, Paint.Align.LEFT, 1740);
       text(c, clock(), 1838, 74, 37, light, 0xFFFFFFFF, Paint.Align.RIGHT);
     }
 

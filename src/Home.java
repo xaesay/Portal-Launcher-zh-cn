@@ -1106,6 +1106,7 @@ public class Home extends Activity {
     }
 
     /** With a moving background only that is drawn anew; what stands still over it is kept as it was recorded. */
+    private static final int FRAME_MS = 66; // Modified by 秀一同学: one step of a moving background, about fifteen a second (was forty ms)
     private final RenderNode still = new RenderNode("still"), low = new RenderNode("low");
     private boolean ticked;
     private long flowAt;
@@ -1124,7 +1125,7 @@ public class Home extends Activity {
         float want = Math.max(0, Math.min(end(), (libSel / COLS) * GH - GH * 0.35f));
         if (Math.abs(want - scroll) > 0.5f) { scroll += (want - scroll) * 0.24f; moving = true; } else scroll = want;
       }
-      boolean sliding = moving, fading = fade < 1;
+      boolean sliding = moving || drag, fading = fade < 1;
       if (fading) { fade = Math.min(1, fade + 0.09f); moving = true; }
 
       if (walls.pick() == Walls.LIVE) c.drawColor(0, PorterDuff.Mode.CLEAR); // else each shade lies on the last one
@@ -1135,8 +1136,9 @@ public class Home extends Activity {
       Walls w = lockBack() ? locks : walls;
       boolean alive = w.moves && !calm && w.pick() != Walls.OWN && w.pick() != Walls.LIVE;
       boolean less = alive && c.isHardwareAccelerated(); // what moves is drawn at the size its picture has anyway, 1280 across, and spread out once
-      // The row comes first: while it slides the background stands, and it never needs more than thirty pictures a second.
-      boolean again = !less || fading || !low.hasDisplayList() || lowOf != back || lowPick != w.pick() || !sliding && SystemClock.uptimeMillis() - flowAt >= 30;
+      // The row comes first: while it slides (or the finger drags it) the background stands still, and it never needs more than about fifteen pictures a second.
+      // Modified by 秀一同学: frozen background while sliding and a lighter beat (see FRAME_MS) keep the moving scenes without the stutter.
+      boolean again = !less || fading || !low.hasDisplayList() || lowOf != back || lowPick != w.pick() || !sliding && SystemClock.uptimeMillis() - flowAt >= FRAME_MS - 8;
       if (!less) low.discardDisplayList(); else { lowOf = back; lowPick = w.pick(); }
       Canvas full = c;
       if (again) {
@@ -1162,7 +1164,7 @@ public class Home extends Activity {
       if (noteTitle != null && screen != LOCK) drawNotice(c);
       }
       if (keep) { if (!same) still.endRecording(); c = under; c.restore(); c.drawRenderNode(still); } else { still.discardDisplayList(); c.restore(); }
-      if (moving) postInvalidateOnAnimation(); else if (alive && screen != LOCK) postDelayed(tick, 40); // the welcome screen keeps its own time
+      if (moving) postInvalidateOnAnimation(); else if (alive && screen != LOCK) postDelayed(tick, FRAME_MS); // the welcome screen keeps its own time
     }
 
     private String clock() { return android.text.format.DateFormat.getTimeFormat(getContext()).format(new Date()); }

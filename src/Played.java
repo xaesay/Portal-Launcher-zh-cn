@@ -25,21 +25,39 @@ final class Played {
     if (app == null) return;
     SharedPreferences.Editor e = kept.edit();
     long spent = spent(kept.getLong("at", -1), SystemClock.uptimeMillis());
-    if (spent > 0) e.putLong("t " + app, kept.getLong("t " + app, 0) + spent);
+    if (spent > 0) { e.putLong("t " + app, kept.getLong("t " + app, 0) + spent); totals++; }
     e.remove("at"); if (back) e.remove("app");
     e.apply();
   }
   /** Time awake since then; a start before the last reboot, or none, is worth nothing. */
   static long spent(long at, long now) { return at < 0 || at > now ? 0 : now - at; }
 
+  // Modified by 秀一同学: the answers are kept, as a moving background asks for them again on every step and ICU's formatting
+  // makes a new list each time. totals moves whenever a total does, so an answer older than that is dropped.
+  private static final int KEPT = 4;
+  private final String[] cApp = new String[KEPT], cText = new String[KEPT];
+  private final boolean[] cOther = new boolean[KEPT];
+  private final Locale[] cLoc = new Locale[KEPT];
+  private long totals, looked;
+  private int slot;
+
   /** "12 hr 5 min", or null under a minute. */
   String of(String app) {
+    if (looked != totals) { Arrays.fill(cApp, null); looked = totals; }
+    boolean other = Home.vi() || Words.other();
+    Locale loc = other ? Locale.getDefault() : Locale.ENGLISH;
+    for (int i = 0; i < KEPT; i++) if (cApp[i] != null && cOther[i] == other && cLoc[i].equals(loc) && cApp[i].equals(app)) return cText[i];
     long min = kept.getLong("t " + app, 0) / 60000;
-    if (min < 1) return null;
-    List<Measure> m = new ArrayList<>();
-    if (min >= 60) m.add(new Measure(min / 60, MeasureUnit.HOUR));
-    if (min % 60 > 0 && min < 6000) m.add(new Measure(min % 60, MeasureUnit.MINUTE));
-    return MeasureFormat.getInstance(Home.vi() || Words.other() ? Locale.getDefault() : Locale.ENGLISH, MeasureFormat.FormatWidth.SHORT).formatMeasures(m.toArray(new Measure[0]));
+    String out = null;
+    if (min >= 1) {
+      List<Measure> m = new ArrayList<>(2);
+      if (min >= 60) m.add(new Measure(min / 60, MeasureUnit.HOUR));
+      if (min % 60 > 0 && min < 6000) m.add(new Measure(min % 60, MeasureUnit.MINUTE));
+      out = MeasureFormat.getInstance(loc, MeasureFormat.FormatWidth.SHORT).formatMeasures(m.toArray(new Measure[0]));
+    }
+    int at = slot; slot = (slot + 1) % KEPT;
+    cApp[at] = app; cOther[at] = other; cLoc[at] = loc; cText[at] = out;
+    return out;
   }
 
   public static void main(String[] a) {

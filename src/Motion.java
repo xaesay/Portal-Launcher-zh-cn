@@ -6,7 +6,8 @@ import java.util.Random;
 /** What moves over a scene of Walls when the player wants it to: a few soft things, drawn some thirty times a second and only while
  *  the home screen is up. Everything heavy (the sky, the hills) stays the one still picture below. */
 final class Motion {
-  private static final int ACROSS = 48, STARS = 46;
+  // Modified by 秀一同学: 32 drifting stars instead of 46, one less thing to draw on every step of a moving background.
+  private static final int ACROSS = 48, STARS = 32;
   private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
   private final Matrix m = new Matrix();
   private final float[] net = new float[(ACROSS + 1) * 4], lines = new float[(ACROSS + 1) * 18];
